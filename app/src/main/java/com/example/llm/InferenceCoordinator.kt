@@ -1,0 +1,287 @@
+package com.example.llm
+
+import android.content.Context
+import com.example.data.local.ImportedModelEntity
+import com.example.data.local.PocketLmRepository
+import com.example.data.model.HardwareBackend
+import com.example.data.model.InferenceEngineType
+import com.example.data.model.InferenceTelemetry
+import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.ModelRole
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class ActiveModelState(
+    val loadedModel: ImportedModelEntity? = null,
+    val activeEngineType: InferenceEngineType? = null,
+    val activeBackend: HardwareBackend? = null,
+    val isLoading: Boolean = false,
+    val loadingStatus: String? = null,
+)
+
+class InferenceCoordinator(
+    private val appContext: Context,
+    private val repository: PocketLmRepository,
+) {
+    private val engineMutex = Mutex()
+    private val litertAdapter = LiteRtLmEngineAdapter(appContext)
+    private val llamaAdapter = LlamaCppEngineAdapter(appContext)
+
+    private var activeAdapter: LlmInferenceEngine? = null
+
+    private val _modelState = MutableStateFlow(ActiveModelState())
+    val modelState: StateFlow<ActiveModelState> = _modelState.asStateFlow()
+
+    private val _telemetry = MutableStateFlow(
+        InferenceTelemetry(
+            appPssMb = TelemetryHelper.sampleRam(appContext).appPssMb,
+            systemAvailRamMb = TelemetryHelper.sampleRam(appContext).systemAvailableMb,
+        )
+    )
+    val telemetry: StateFlow<InferenceTelemetry> = _telemetry.asStateFlow()
+
+    fun refreshRamTelemetry(engineLabelOverride: String? = null) {
+        val ram = TelemetryHelper.sampleRam(appContext)
+        _telemetry.update { current ->
+            current.copy(
+                appPssMb = ram.appPssMb,
+                systemAvailRamMb = ram.systemAvailableMb,
+                engineLabel = engineLabelOverride ?: current.engineLabel,
+            )
+        }
+    }
+
+    /**
+     * Strictly guarantees single-model residency: unloads any resident model before
+     * loading the requested model with its chosen engine and CPU/GPU backend.
+     */
+    suspend fun loadModel(
+        model: ImportedModelEntity,
+        contextLength: Int,
+        tuning: InferenceTuningConfig,
+    ): EngineLoadResult = engineMutex.withLock {
+        loadModelLocked(model, contextLength, tuning)
+    }
+
+    private suspend fun loadModelLocked(
+        model: ImportedModelEntity,
+        contextLength: Int,
+        tuning: InferenceTuningConfig,
+    ): EngineLoadResult {
+        _modelState.update {
+            it.copy(
+                isLoading = true,
+                loadingStatus = "Loading ${model.displayName} (${model.preferredEngine.displayName} · ${model.preferredBackend.displayName})...",
+            )
+        }
+
+        // Strict single-model residency: release any currently loaded engine first
+        activeAdapter?.release()
+        activeAdapter = null
+
+        val targetAdapter: LlmInferenceEngine = when (model.preferredEngine) {
+            InferenceEngineType.LITERT_LM -> litertAdapter
+            InferenceEngineType.LLAMA_CPP -> llamaAdapter
+        }
+
+        val result = targetAdapter.loadModel(model, contextLength, tuning)
+        when (result) {
+            is EngineLoadResult.Success -> {
+                activeAdapter = targetAdapter
+                val label = "${model.preferredEngine.displayName} · ${result.actualBackend.name}"
+                _modelState.value = ActiveModelState(
+                    loadedModel = model,
+                    activeEngineType = model.preferredEngine,
+                    activeBackend = result.actualBackend,
+                    isLoading = false,
+                )
+                refreshRamTelemetry(engineLabelOverride = label)
+            }
+            is EngineLoadResult.Failure -> {
+                activeAdapter = null
+                _modelState.value = ActiveModelState(isLoading = false)
+                refreshRamTelemetry(engineLabelOverride = "No model loaded")
+            }
+        }
+        return result
+    }
+
+    suspend fun unloadActiveModel() = engineMutex.withLock {
+        unloadActiveModelLocked()
+    }
+
+    private suspend fun unloadActiveModelLocked() {
+        activeAdapter?.release()
+        activeAdapter = null
+        _modelState.value = ActiveModelState(isLoading = false)
+        refreshRamTelemetry(engineLabelOverride = "Unloaded · 0 MB model RAM")
+    }
+
+    suspend fun cancelActiveGeneration() {
+        activeAdapter?.cancelGeneration()
+    }
+
+    suspend fun ensureChatModelLoaded(tuning: InferenceTuningConfig): EngineLoadResult {
+        val current = _modelState.value.loadedModel
+        if (current != null && current.role == ModelRole.CHAT && activeAdapter != null) {
+            return EngineLoadResult.Success(
+                actualBackend = _modelState.value.activeBackend ?: current.preferredBackend,
+            )
+        }
+        val activeChat = repository.getActiveModelForRole(ModelRole.CHAT)
+            ?: return EngineLoadResult.Failure("No Chat Model selected. Tap Select Model to load one.")
+        return loadModel(activeChat, tuning.chatContextLength, tuning)
+    }
+
+    fun streamChatReply(
+        history: List<ChatTurn>,
+        userPrompt: String,
+        systemInstruction: String,
+        tuning: InferenceTuningConfig,
+    ): Flow<String> {
+        val adapter = activeAdapter
+            ?: throw IllegalStateException("No active inference engine loaded.")
+        val startMs = System.currentTimeMillis()
+        var firstTokenMs = 0L
+        var tokenCount = 0
+
+        return adapter.generateStream(history, userPrompt, systemInstruction, tuning)
+            .onEach { chunk ->
+                if (chunk.isNotEmpty()) {
+                    if (firstTokenMs == 0L) {
+                        firstTokenMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                    }
+                    tokenCount += 1
+                    if (tokenCount % 8 == 0) {
+                        val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
+                        val tps = tokenCount / elapsedSec
+                        val ram = TelemetryHelper.sampleRam(appContext)
+                        _telemetry.update {
+                            it.copy(
+                                tokensPerSecond = tps,
+                                timeToFirstTokenMs = firstTokenMs,
+                                totalTokens = tokenCount,
+                                appPssMb = ram.appPssMb,
+                                systemAvailRamMb = ram.systemAvailableMb,
+                            )
+                        }
+                    }
+                }
+            }
+            .onCompletion {
+                val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
+                val finalTps = if (tokenCount > 0) tokenCount / elapsedSec else 0.0
+                val ram = TelemetryHelper.sampleRam(appContext)
+                _telemetry.update {
+                    it.copy(
+                        tokensPerSecond = finalTps,
+                        timeToFirstTokenMs = firstTokenMs,
+                        totalTokens = tokenCount,
+                        appPssMb = ram.appPssMb,
+                        systemAvailRamMb = ram.systemAvailableMb,
+                    )
+                }
+            }
+    }
+
+    /**
+     * Sequential Swap-Execute-Release Lorebook updater:
+     * 1. Unloads Chat model so zero double-residency RAM is used.
+     * 2. Loads the dedicated tiny Lorebook model at lean context (`lorebookContextLength`).
+     * 3. Applies the user's editable concise rules to extract durable `UPSERT` lines.
+     * 4. Releases the Lorebook model immediately so 0 MB remains pinned.
+     */
+    suspend fun executeLorebookUpdate(
+        conversationId: Long,
+        tuning: InferenceTuningConfig,
+        turnWindow: Int,
+        keepChatModelUnloadedAfter: Boolean,
+    ): Result<Int> = engineMutex.withLock {
+        val loreModel = repository.getActiveModelForRole(ModelRole.LOREBOOK)
+            ?: return@withLock Result.failure(
+                IllegalStateException("No dedicated Lorebook Model assigned. Assign a small model in Models.")
+            )
+
+        val messages = repository.getMessagesSnapshot(conversationId)
+        if (messages.isEmpty()) {
+            return@withLock Result.success(0)
+        }
+
+        val existing = repository.getEnabledLorebookEntries(conversationId)
+        val extractionPrompt = LorebookEngineHelper.buildLoreExtractionPrompt(
+            rulesPrompt = tuning.lorebookRulesPrompt,
+            existingEntries = existing,
+            recentMessages = messages,
+            turnWindow = turnWindow,
+        )
+
+        val previousChatModel = _modelState.value.loadedModel?.takeIf { it.role == ModelRole.CHAT }
+
+        _modelState.update {
+            it.copy(
+                isLoading = true,
+                loadingStatus = "Swapping to Lorebook model (${loreModel.displayName})...",
+            )
+        }
+
+        val loadRes = loadModelLocked(
+            model = loreModel,
+            contextLength = tuning.lorebookContextLength,
+            tuning = tuning,
+        )
+        if (loadRes is EngineLoadResult.Failure) {
+            return@withLock Result.failure(IllegalStateException(loadRes.errorMessage))
+        }
+
+        val rawOutput = try {
+            _modelState.update {
+                it.copy(isLoading = true, loadingStatus = "Updating Lorebook...")
+            }
+            activeAdapter?.generateSingleShot(
+                prompt = extractionPrompt,
+                systemInstruction = "Follow the Lorebook rules verbatim.",
+                tuning = tuning,
+                maxTokens = 220,
+            ).orEmpty()
+        } finally {
+            // Immediately release the tiny Lorebook model to keep RAM footprint minimal
+            unloadActiveModelLocked()
+        }
+
+        val updates = LorebookEngineHelper.parseLorebookUpdates(rawOutput)
+        for (item in updates) {
+            repository.upsertLorebookByTitle(
+                title = item.title,
+                keywords = item.keywords,
+                content = item.content,
+                conversationId = conversationId,
+            )
+        }
+        repository.resetTurnCount(conversationId)
+
+        if (!keepChatModelUnloadedAfter && previousChatModel != null) {
+            loadModelLocked(
+                model = previousChatModel,
+                contextLength = tuning.chatContextLength,
+                tuning = tuning,
+            )
+        }
+
+        Result.success(updates.size)
+    }
+
+    suspend fun shutdownAll() {
+        engineMutex.withLock {
+            unloadActiveModelLocked()
+        }
+        litertAdapter.shutdownExecutor()
+        llamaAdapter.shutdownExecutor()
+    }
+}

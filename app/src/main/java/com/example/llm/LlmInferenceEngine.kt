@@ -1,0 +1,52 @@
+package com.example.llm
+
+import com.example.data.local.ImportedModelEntity
+import com.example.data.model.HardwareBackend
+import com.example.data.model.InferenceEngineType
+import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.MessageRole
+import kotlinx.coroutines.flow.Flow
+
+data class ChatTurn(
+    val role: MessageRole,
+    val content: String,
+)
+
+sealed class EngineLoadResult {
+    data class Success(
+        val actualBackend: HardwareBackend,
+        val fallbackNotice: String? = null,
+    ) : EngineLoadResult()
+
+    data class Failure(val errorMessage: String) : EngineLoadResult()
+}
+
+interface LlmInferenceEngine {
+    val engineType: InferenceEngineType
+    val activeBackend: HardwareBackend
+    val loadedModelId: Long?
+
+    suspend fun loadModel(
+        model: ImportedModelEntity,
+        contextLength: Int,
+        tuning: InferenceTuningConfig,
+    ): EngineLoadResult
+
+    fun generateStream(
+        history: List<ChatTurn>,
+        userPrompt: String,
+        systemInstruction: String,
+        tuning: InferenceTuningConfig,
+    ): Flow<String>
+
+    suspend fun generateSingleShot(
+        prompt: String,
+        systemInstruction: String,
+        tuning: InferenceTuningConfig,
+        maxTokens: Int = 220,
+    ): String
+
+    suspend fun cancelGeneration()
+
+    suspend fun release()
+}

@@ -1,0 +1,531 @@
+package com.example.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.AppDatabase
+import com.example.data.local.ChatMessageEntity
+import com.example.data.local.ConversationEntity
+import com.example.data.local.ImportedModelEntity
+import com.example.data.local.LorebookEntryEntity
+import com.example.data.local.PocketLmRepository
+import com.example.data.local.TuningPreferencesStore
+import com.example.data.model.DEFAULT_LOREBOOK_RULES
+import com.example.data.model.HardwareBackend
+import com.example.data.model.InferenceEngineType
+import com.example.data.model.InferenceTelemetry
+import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.MessageRole
+import com.example.data.model.ModelFormat
+import com.example.data.model.ModelRole
+import com.example.llm.ActiveModelState
+import com.example.llm.ChatTurn
+import com.example.llm.EngineLoadResult
+import com.example.llm.InferenceCoordinator
+import com.example.llm.LorebookEngineHelper
+import com.example.llm.ModelStorageHelper
+import com.example.ui.theme.ThemePreference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ChatUiState(
+    val activeConversationId: Long? = null,
+    val isGenerating: Boolean = false,
+    val streamingContent: String = "",
+    val isImportingModel: Boolean = false,
+    val importProgress: Float = 0f,
+    val importFileName: String = "",
+    val isUpdatingLorebook: Boolean = false,
+    val activeLoreMatchCount: Int = 0,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PocketLmViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = AppDatabase.getInstance(application)
+    private val tuningStore = TuningPreferencesStore(application)
+    private val repository = PocketLmRepository(
+        modelDao = db.modelDao(),
+        conversationDao = db.conversationDao(),
+        lorebookDao = db.lorebookDao(),
+        tuningStore = tuningStore,
+    )
+    private val coordinator = InferenceCoordinator(application, repository)
+
+    // Bounded IO scope used solely for clean shutdown / ON_STOP one-shot flush
+    private val lifecycleFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _uiState = MutableStateFlow(ChatUiState())
+    val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    val models: StateFlow<List<ImportedModelEntity>> = repository.modelsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val conversations: StateFlow<List<ConversationEntity>> = repository.conversationsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val lorebookEntries: StateFlow<List<LorebookEntryEntity>> = repository.lorebookFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tuningConfig: StateFlow<InferenceTuningConfig> = repository.tuningFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InferenceTuningConfig())
+
+    val modelState: StateFlow<ActiveModelState> = coordinator.modelState
+    val telemetry: StateFlow<InferenceTelemetry> = coordinator.telemetry
+
+    val activeMessages: StateFlow<List<ChatMessageEntity>> = _uiState
+        .flatMapLatest { state ->
+            val id = state.activeConversationId
+            if (id == null) flowOf(emptyList()) else repository.observeMessages(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private var generationJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            conversations.collect { list ->
+                if (_uiState.value.activeConversationId == null && list.isNotEmpty()) {
+                    _uiState.update { it.copy(activeConversationId = list.first().id) }
+                }
+            }
+        }
+    }
+
+    fun startNewChat() {
+        if (_uiState.value.isGenerating) return
+        viewModelScope.launch {
+            val id = repository.createConversation("New Chat")
+            _uiState.update { it.copy(activeConversationId = id, streamingContent = "") }
+        }
+    }
+
+    fun selectConversation(conversationId: Long) {
+        if (_uiState.value.isGenerating) return
+        _uiState.update { it.copy(activeConversationId = conversationId, streamingContent = "") }
+    }
+
+    fun deleteConversation(conversationId: Long) {
+        viewModelScope.launch {
+            repository.deleteConversation(conversationId)
+            if (_uiState.value.activeConversationId == conversationId) {
+                _uiState.update { it.copy(activeConversationId = null) }
+            }
+        }
+    }
+
+    fun importModelFromUri(uri: Uri, targetRole: ModelRole) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val context = getApplication<Application>()
+            val inspected = ModelStorageHelper.inspectUri(context, uri)
+            if (inspected == null) {
+                _snackbarEvents.tryEmit("Unsupported file. Please pick a .litertlm, .task, or .gguf model.")
+                return@launch
+            }
+
+            val defaultEngine = when (inspected.format) {
+                ModelFormat.LITERT_LM -> InferenceEngineType.LITERT_LM
+                ModelFormat.GGUF -> InferenceEngineType.LLAMA_CPP
+            }
+            val defaultBackend = when (defaultEngine) {
+                InferenceEngineType.LITERT_LM -> HardwareBackend.GPU
+                InferenceEngineType.LLAMA_CPP -> HardwareBackend.CPU
+            }
+
+            var stagedPath: String? = null
+            if (inspected.format == ModelFormat.LITERT_LM || !inspected.hasPersistablePermission) {
+                _uiState.update {
+                    it.copy(
+                        isImportingModel = true,
+                        importProgress = 0f,
+                        importFileName = inspected.displayName,
+                    )
+                }
+                val staged = runCatching {
+                    ModelStorageHelper.stageModelToPrivateStorage(
+                        context = context,
+                        uri = uri,
+                        fileName = inspected.displayName,
+                        totalBytes = inspected.fileSizeBytes,
+                        onProgress = { progress ->
+                            _uiState.update { it.copy(importProgress = progress) }
+                        },
+                    )
+                }
+                _uiState.update { it.copy(isImportingModel = false, importProgress = 0f) }
+                if (staged.isFailure) {
+                    _snackbarEvents.tryEmit(
+                        "Failed to import model: ${staged.exceptionOrNull()?.message ?: "IO error"}"
+                    )
+                    return@launch
+                }
+                stagedPath = staged.getOrNull()
+            }
+
+            val existingActive = repository.getActiveModelForRole(targetRole)
+            val entity = ImportedModelEntity(
+                displayName = inspected.displayName,
+                uriString = uri.toString(),
+                localPath = stagedPath,
+                format = inspected.format,
+                role = targetRole,
+                fileSizeBytes = inspected.fileSizeBytes,
+                preferredEngine = defaultEngine,
+                preferredBackend = defaultBackend,
+                isActiveForRole = existingActive == null,
+            )
+            repository.addImportedModel(entity)
+            _snackbarEvents.tryEmit(
+                "Imported ${inspected.displayName} (${inspected.format.label}) for ${targetRole.displayName}"
+            )
+        }
+    }
+
+    /**
+     * Allows changing engine (LiteRT-LM / llama.cpp) and accelerator (GPU / CPU)
+     * BEFORE loading a model. If the model is currently loaded, unloads it first.
+     */
+    fun configureModelPreLoad(
+        model: ImportedModelEntity,
+        engine: InferenceEngineType,
+        backend: HardwareBackend,
+    ) {
+        viewModelScope.launch {
+            if (modelState.value.loadedModel?.id == model.id) {
+                coordinator.unloadActiveModel()
+                _snackbarEvents.tryEmit("Model unloaded so new engine/backend takes effect on load.")
+            }
+            val safeBackend = if (engine == InferenceEngineType.LLAMA_CPP) {
+                HardwareBackend.CPU
+            } else {
+                backend
+            }
+            repository.updateEngineAndBackend(model.id, engine, safeBackend)
+        }
+    }
+
+    fun assignModelRole(model: ImportedModelEntity, role: ModelRole) {
+        viewModelScope.launch {
+            if (modelState.value.loadedModel?.id == model.id && role == ModelRole.LOREBOOK) {
+                coordinator.unloadActiveModel()
+            }
+            repository.assignRoleAndActivate(model.id, role)
+            _snackbarEvents.tryEmit("${model.displayName} assigned as ${role.displayName}.")
+        }
+    }
+
+    fun loadChatModel(model: ImportedModelEntity) {
+        if (_uiState.value.isGenerating) {
+            _snackbarEvents.tryEmit("Stop active generation before switching models.")
+            return
+        }
+        viewModelScope.launch {
+            repository.assignRoleAndActivate(model.id, ModelRole.CHAT)
+            val refreshed = repository.getModelById(model.id) ?: model
+            val result = coordinator.loadModel(
+                model = refreshed,
+                contextLength = tuningConfig.value.chatContextLength,
+                tuning = tuningConfig.value,
+            )
+            when (result) {
+                is EngineLoadResult.Success -> {
+                    val notice = result.fallbackNotice
+                        ?: "Loaded ${refreshed.displayName} (${refreshed.preferredEngine.displayName} · ${result.actualBackend.name})"
+                    _snackbarEvents.tryEmit(notice)
+                }
+                is EngineLoadResult.Failure -> {
+                    _snackbarEvents.tryEmit("Load failed: ${result.errorMessage}")
+                }
+            }
+        }
+    }
+
+    fun unloadActiveModel() {
+        if (_uiState.value.isGenerating) {
+            cancelGeneration()
+        }
+        viewModelScope.launch {
+            coordinator.unloadActiveModel()
+            _snackbarEvents.tryEmit("Model unloaded to reclaim RAM.")
+        }
+    }
+
+    fun deleteModel(model: ImportedModelEntity) {
+        viewModelScope.launch {
+            if (modelState.value.loadedModel?.id == model.id) {
+                coordinator.unloadActiveModel()
+            }
+            repository.deleteModel(model)
+            _snackbarEvents.tryEmit("Removed ${model.displayName}.")
+        }
+    }
+
+    fun sendMessage(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty() || _uiState.value.isGenerating) return
+
+        // Direct explicit Lorebook command interception
+        if (text.equals("/lore update", ignoreCase = true) ||
+            text.equals("update lorebook", ignoreCase = true) ||
+            text.equals("update the lorebook", ignoreCase = true)
+        ) {
+            triggerManualLorebookUpdate()
+            return
+        }
+
+        generationJob = viewModelScope.launch {
+            val tuning = tuningConfig.value
+            val convId = _uiState.value.activeConversationId ?: repository.createConversation(
+                title = text.take(42)
+            ).also { newId ->
+                _uiState.update { it.copy(activeConversationId = newId) }
+            }
+
+            val existingConv = repository.getConversation(convId)
+            val existingMessages = repository.getMessagesSnapshot(convId)
+            if (existingConv != null && existingConv.title == "New Chat" && existingMessages.isEmpty()) {
+                repository.updateConversationTitle(convId, text.take(42))
+            }
+
+            // Ensure Chat Model is loaded (transparently reloads if swapped out for Lorebook)
+            val ensureResult = coordinator.ensureChatModelLoaded(tuning)
+            if (ensureResult is EngineLoadResult.Failure) {
+                _snackbarEvents.tryEmit(ensureResult.errorMessage)
+                return@launch
+            }
+            if (ensureResult is EngineLoadResult.Success && ensureResult.fallbackNotice != null) {
+                _snackbarEvents.tryEmit(ensureResult.fallbackNotice)
+            }
+
+            repository.addMessage(convId, MessageRole.USER, text)
+
+            // Assemble keyword-matched Lorebook context within strict token budget
+            val loreEntries = repository.getEnabledLorebookEntries(convId)
+            val matchedLore = LorebookEngineHelper.buildMatchingLoreContext(
+                entries = loreEntries,
+                recentMessages = existingMessages,
+                currentUserPrompt = text,
+                tokenBudget = tuning.lorebookTokenBudget,
+            )
+            val matchedLines = if (matchedLore.isBlank()) 0 else matchedLore.lines().size - 1
+            val combinedSystemPrompt = if (matchedLore.isBlank()) {
+                tuning.systemPrompt
+            } else {
+                "${tuning.systemPrompt}\n\n$matchedLore"
+            }
+
+            val historyTurns = existingMessages.map { ChatTurn(it.role, it.content) }
+
+            _uiState.update {
+                it.copy(
+                    isGenerating = true,
+                    streamingContent = "",
+                    activeLoreMatchCount = matchedLines.coerceAtLeast(0),
+                )
+            }
+
+            val replyBuffer = StringBuilder()
+            var errorMsg: String? = null
+            try {
+                coordinator.streamChatReply(
+                    history = historyTurns,
+                    userPrompt = text,
+                    systemInstruction = combinedSystemPrompt,
+                    tuning = tuning,
+                ).collect { chunk ->
+                    replyBuffer.append(chunk)
+                    _uiState.update { it.copy(streamingContent = replyBuffer.toString()) }
+                }
+            } catch (_: CancellationException) {
+                // User stopped generation cleanly
+            } catch (e: Exception) {
+                errorMsg = e.message ?: "Inference error."
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, streamingContent = "") }
+            }
+
+            if (errorMsg != null) {
+                _snackbarEvents.tryEmit(errorMsg)
+            }
+
+            val finalReply = replyBuffer.toString().trim()
+            if (finalReply.isNotEmpty()) {
+                val stats = telemetry.value
+                repository.addMessage(
+                    conversationId = convId,
+                    role = MessageRole.ASSISTANT,
+                    content = finalReply,
+                    tokensPerSecond = stats.tokensPerSecond,
+                    timeToFirstTokenMs = stats.timeToFirstTokenMs,
+                    engineLabel = stats.engineLabel,
+                )
+                repository.incrementTurnCount(convId)
+
+                val updatedConv = repository.getConversation(convId)
+                val shouldAutoLore = LorebookEngineHelper.isExplicitLoreUpdateCommand(text) ||
+                    (updatedConv != null &&
+                        tuning.lorebookAutoIntervalN > 0 &&
+                        updatedConv.turnsSinceLastLoreUpdate >= tuning.lorebookAutoIntervalN)
+
+                if (shouldAutoLore && repository.getActiveModelForRole(ModelRole.LOREBOOK) != null) {
+                    runLorebookUpdateInternal(
+                        conversationId = convId,
+                        keepChatModelUnloadedAfter = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelGeneration() {
+        viewModelScope.launch {
+            coordinator.cancelActiveGeneration()
+            generationJob?.cancel()
+        }
+    }
+
+    fun triggerManualLorebookUpdate() {
+        val convId = _uiState.value.activeConversationId
+        if (convId == null) {
+            _snackbarEvents.tryEmit("Start a conversation before updating the Lorebook.")
+            return
+        }
+        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook) {
+            _snackbarEvents.tryEmit("Wait for active inference to finish.")
+            return
+        }
+        viewModelScope.launch {
+            runLorebookUpdateInternal(
+                conversationId = convId,
+                keepChatModelUnloadedAfter = false,
+            )
+        }
+    }
+
+    private suspend fun runLorebookUpdateInternal(
+        conversationId: Long,
+        keepChatModelUnloadedAfter: Boolean,
+    ) {
+        val tuning = tuningConfig.value
+        _uiState.update { it.copy(isUpdatingLorebook = true) }
+        val res = coordinator.executeLorebookUpdate(
+            conversationId = conversationId,
+            tuning = tuning,
+            turnWindow = tuning.lorebookAutoIntervalN.coerceAtLeast(2),
+            keepChatModelUnloadedAfter = keepChatModelUnloadedAfter,
+        )
+        _uiState.update { it.copy(isUpdatingLorebook = false) }
+        res.onSuccess { count ->
+            val msg = if (count > 0) {
+                "Lorebook updated ($count entry changes)."
+            } else {
+                "Lorebook checked — no new durable facts."
+            }
+            _snackbarEvents.tryEmit(msg)
+        }.onFailure { err ->
+            _snackbarEvents.tryEmit(err.message ?: "Lorebook update skipped.")
+        }
+    }
+
+    /**
+     * Event-driven ON_STOP handler: zero persistent background services.
+     * If dirty turns exist and a dedicated Lorebook model is configured, performs one
+     * bounded swap-execute-release pass and leaves 0 MB of model RAM allocated.
+     */
+    fun onAppBackgroundedOrClosing() {
+        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook) return
+        val tuning = tuningConfig.value
+        lifecycleFlushScope.launch {
+            val dirtyConv = repository.getLatestDirtyConversation()
+            val loreModel = repository.getActiveModelForRole(ModelRole.LOREBOOK)
+            if (dirtyConv != null && dirtyConv.turnsSinceLastLoreUpdate > 0 && loreModel != null) {
+                coordinator.executeLorebookUpdate(
+                    conversationId = dirtyConv.id,
+                    tuning = tuning,
+                    turnWindow = tuning.lorebookAutoIntervalN.coerceAtLeast(2),
+                    keepChatModelUnloadedAfter = true,
+                )
+            } else if (tuning.unloadOnBackground) {
+                coordinator.unloadActiveModel()
+            }
+        }
+    }
+
+    fun onTrimMemoryWarning() {
+        if (!_uiState.value.isGenerating && !_uiState.value.isUpdatingLorebook) {
+            lifecycleFlushScope.launch {
+                coordinator.unloadActiveModel()
+            }
+        }
+    }
+
+    fun saveLorebookEntry(entry: LorebookEntryEntity) {
+        viewModelScope.launch {
+            repository.saveLorebookEntry(entry)
+            _snackbarEvents.tryEmit("Saved Lorebook entry \"${entry.title}\".")
+        }
+    }
+
+    fun deleteLorebookEntry(id: Long) {
+        viewModelScope.launch {
+            repository.deleteLorebookEntry(id)
+        }
+    }
+
+    fun updateLorebookRules(rules: String) {
+        viewModelScope.launch {
+            repository.updateTuningConfig { it.copy(lorebookRulesPrompt = rules) }
+        }
+    }
+
+    fun resetLorebookRulesToDefault() {
+        viewModelScope.launch {
+            repository.updateTuningConfig { it.copy(lorebookRulesPrompt = DEFAULT_LOREBOOK_RULES) }
+            _snackbarEvents.tryEmit("Lorebook rules reset to concise defaults.")
+        }
+    }
+
+    fun updateTuning(transform: (InferenceTuningConfig) -> InferenceTuningConfig) {
+        viewModelScope.launch {
+            repository.updateTuningConfig(transform)
+        }
+    }
+
+    fun setThemePreference(pref: ThemePreference) {
+        updateTuning { it.copy(themePreference = pref) }
+    }
+
+    fun refreshRamNow() {
+        coordinator.refreshRamTelemetry()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        lifecycleFlushScope.launch {
+            coordinator.shutdownAll()
+        }.invokeOnCompletion {
+            lifecycleFlushScope.cancel()
+        }
+    }
+}

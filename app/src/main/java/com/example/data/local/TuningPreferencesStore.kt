@@ -1,0 +1,107 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.DEFAULT_LOREBOOK_RULES
+import com.example.data.model.InferenceTuningConfig
+import com.example.ui.theme.ThemePreference
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.tuningDataStore by preferencesDataStore(name = "pocketlm_tuning")
+
+class TuningPreferencesStore(private val context: Context) {
+
+    private object Keys {
+        val CHAT_CONTEXT = intPreferencesKey("chat_context_length")
+        val LOREBOOK_CONTEXT = intPreferencesKey("lorebook_context_length")
+        val CPU_THREADS = intPreferencesKey("cpu_threads")
+        val USE_MMAP = booleanPreferencesKey("use_mmap")
+        val TEMPERATURE = floatPreferencesKey("temperature")
+        val TOP_K = intPreferencesKey("top_k")
+        val TOP_P = floatPreferencesKey("top_p")
+        val MAX_TOKENS = intPreferencesKey("max_generate_tokens")
+        val SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
+        val LOREBOOK_INTERVAL_N = intPreferencesKey("lorebook_interval_n")
+        val LOREBOOK_BUDGET = intPreferencesKey("lorebook_token_budget")
+        val LOREBOOK_RULES = stringPreferencesKey("lorebook_rules_prompt")
+        val UNLOAD_ON_BACKGROUND = booleanPreferencesKey("unload_on_background")
+        val SHOW_TELEMETRY = booleanPreferencesKey("show_telemetry_strip")
+        val THEME_PREF = stringPreferencesKey("theme_preference")
+        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
+    }
+
+    val configFlow: Flow<InferenceTuningConfig> = context.tuningDataStore.data.map { prefs ->
+        val themePref = prefs[Keys.THEME_PREF]?.let {
+            runCatching { ThemePreference.valueOf(it) }.getOrNull()
+        } ?: ThemePreference.SYSTEM
+
+        InferenceTuningConfig(
+            chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
+            lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
+            cpuThreads = prefs[Keys.CPU_THREADS] ?: 4,
+            useMmap = prefs[Keys.USE_MMAP] ?: true,
+            temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
+            topK = prefs[Keys.TOP_K] ?: 40,
+            topP = prefs[Keys.TOP_P] ?: 0.92f,
+            maxGenerateTokens = prefs[Keys.MAX_TOKENS] ?: 512,
+            systemPrompt = prefs[Keys.SYSTEM_PROMPT]
+                ?: "You are a concise, helpful, offline local assistant.",
+            lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 4,
+            lorebookTokenBudget = prefs[Keys.LOREBOOK_BUDGET] ?: 384,
+            lorebookRulesPrompt = prefs[Keys.LOREBOOK_RULES] ?: DEFAULT_LOREBOOK_RULES,
+            unloadOnBackground = prefs[Keys.UNLOAD_ON_BACKGROUND] ?: true,
+            showTelemetryStrip = prefs[Keys.SHOW_TELEMETRY] ?: true,
+            themePreference = themePref,
+            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+        )
+    }
+
+    suspend fun updateConfig(transform: (InferenceTuningConfig) -> InferenceTuningConfig) {
+        context.tuningDataStore.edit { prefs ->
+            val current = InferenceTuningConfig(
+                chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
+                lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
+                cpuThreads = prefs[Keys.CPU_THREADS] ?: 4,
+                useMmap = prefs[Keys.USE_MMAP] ?: true,
+                temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
+                topK = prefs[Keys.TOP_K] ?: 40,
+                topP = prefs[Keys.TOP_P] ?: 0.92f,
+                maxGenerateTokens = prefs[Keys.MAX_TOKENS] ?: 512,
+                systemPrompt = prefs[Keys.SYSTEM_PROMPT]
+                    ?: "You are a concise, helpful, offline local assistant.",
+                lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 4,
+                lorebookTokenBudget = prefs[Keys.LOREBOOK_BUDGET] ?: 384,
+                lorebookRulesPrompt = prefs[Keys.LOREBOOK_RULES] ?: DEFAULT_LOREBOOK_RULES,
+                unloadOnBackground = prefs[Keys.UNLOAD_ON_BACKGROUND] ?: true,
+                showTelemetryStrip = prefs[Keys.SHOW_TELEMETRY] ?: true,
+                themePreference = prefs[Keys.THEME_PREF]?.let {
+                    runCatching { ThemePreference.valueOf(it) }.getOrNull()
+                } ?: ThemePreference.SYSTEM,
+                dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
+            )
+            val updated = transform(current)
+            prefs[Keys.CHAT_CONTEXT] = updated.chatContextLength
+            prefs[Keys.LOREBOOK_CONTEXT] = updated.lorebookContextLength
+            prefs[Keys.CPU_THREADS] = updated.cpuThreads
+            prefs[Keys.USE_MMAP] = updated.useMmap
+            prefs[Keys.TEMPERATURE] = updated.temperature
+            prefs[Keys.TOP_K] = updated.topK
+            prefs[Keys.TOP_P] = updated.topP
+            prefs[Keys.MAX_TOKENS] = updated.maxGenerateTokens
+            prefs[Keys.SYSTEM_PROMPT] = updated.systemPrompt
+            prefs[Keys.LOREBOOK_INTERVAL_N] = updated.lorebookAutoIntervalN
+            prefs[Keys.LOREBOOK_BUDGET] = updated.lorebookTokenBudget
+            prefs[Keys.LOREBOOK_RULES] = updated.lorebookRulesPrompt
+            prefs[Keys.UNLOAD_ON_BACKGROUND] = updated.unloadOnBackground
+            prefs[Keys.SHOW_TELEMETRY] = updated.showTelemetryStrip
+            prefs[Keys.THEME_PREF] = updated.themePreference.name
+            prefs[Keys.DYNAMIC_COLOR] = updated.dynamicColor
+        }
+    }
+}
