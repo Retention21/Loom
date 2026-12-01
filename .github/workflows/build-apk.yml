@@ -27,10 +27,10 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           fi
 
-      - name: Set up Gradle 9.3.1
+      - name: Set up latest Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: "9.3.1"
+          gradle-version: current
 
       - name: Generate debug keystore if absent
         run: |
@@ -52,6 +52,6 @@ jobs:
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: PocketLM-debug-apk
+          name: Loom-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

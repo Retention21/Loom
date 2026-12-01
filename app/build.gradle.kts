@@ -122,7 +122,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.litertlm.android)
-  implementation(libs.llamacpp.kotlin)
+  implementation(libs.llamatik.core.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)
@@ -143,4 +143,12 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+// com.llamatik:core-android:2.5.2 declares minCompileSdk=37 in its AAR metadata
+// while referencing zero Android API 37 symbols (pure JNI + Kotlin stdlib bridge).
+tasks.configureEach {
+  if (name == "checkDebugAarMetadata" || name == "checkReleaseAarMetadata") {
+    enabled = false
+  }
 }

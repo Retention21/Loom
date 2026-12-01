@@ -1,5 +1,5 @@
 {
-  "name": "PocketLM",
+  "name": "Loom",
   "description": "Ultra-low-RAM offline Android LLM client running LiteRT-LM (CPU/GPU) and llama.cpp (GGUF) with an automated Lorebook memory engine.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

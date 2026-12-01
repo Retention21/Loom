@@ -96,6 +96,10 @@ class PocketLmRepository(
         modelDao.updateEngineAndBackend(modelId, engine, backend)
     }
 
+    suspend fun updateModelLocalPath(modelId: Long, localPath: String) {
+        modelDao.updateLocalPath(modelId, localPath)
+    }
+
     suspend fun deleteModel(model: ImportedModelEntity) {
         model.localPath?.let { path ->
             runCatching { File(path).delete() }

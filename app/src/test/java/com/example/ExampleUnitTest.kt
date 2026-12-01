@@ -79,4 +79,27 @@ class ExampleUnitTest {
         assertTrue(LorebookEngineHelper.isExplicitLoreUpdateCommand("Please update lorebook now"))
         assertFalse(LorebookEngineHelper.isExplicitLoreUpdateCommand("Tell me a joke"))
     }
+
+    @Test
+    fun tuningDefaults_setFiftyTurnLorebookAndAdaptiveRefresh() {
+        val defaults = com.example.data.model.InferenceTuningConfig()
+        assertEquals(50, defaults.lorebookAutoIntervalN)
+        assertTrue(defaults.adaptiveHighRefreshRate)
+        assertTrue(defaults.showTelemetryStrip)
+    }
+
+    @Test
+    fun verifyGgufFileMagic_validatesHeaderBytes() {
+        val valid = java.io.File.createTempFile("valid_", ".gguf")
+        val invalid = java.io.File.createTempFile("invalid_", ".gguf")
+        try {
+            valid.writeBytes(byteArrayOf(0x47, 0x47, 0x55, 0x46, 0x03, 0x00))
+            invalid.writeBytes(byteArrayOf(0x3C, 0x68, 0x74, 0x6D)) // "<htm"
+            assertTrue(com.example.llm.ModelStorageHelper.verifyGgufFileMagic(valid.absolutePath))
+            assertFalse(com.example.llm.ModelStorageHelper.verifyGgufFileMagic(invalid.absolutePath))
+        } finally {
+            valid.delete()
+            invalid.delete()
+        }
+    }
 }

@@ -298,10 +298,14 @@ private fun LorebookRulesTab(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Slider(
-                value = tuning.lorebookAutoIntervalN.toFloat(),
-                onValueChange = { onUpdateIntervalN(it.roundToInt()) },
-                valueRange = 1f..10f,
-                steps = 8,
+                value = tuning.lorebookAutoIntervalN.toFloat().coerceIn(5f, 100f),
+                onValueChange = { raw ->
+                    val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(5, 100)
+                    onUpdateIntervalN(snapped)
+                },
+                valueRange = 5f..100f,
+                steps = 18,
+                modifier = Modifier.testTag("lorebook_interval_slider"),
             )
         }
 

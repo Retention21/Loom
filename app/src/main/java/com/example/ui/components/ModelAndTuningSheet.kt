@@ -492,6 +492,15 @@ private fun TuningTabContent(
             subtitle = "Displays tok/s, TTFT, and PSS RAM during active inference",
             checked = tuning.showTelemetryStrip,
             onCheckedChange = { checked -> onUpdateTuning { it.copy(showTelemetryStrip = checked) } },
+            modifier = Modifier.testTag("telemetry_strip_switch"),
+        )
+
+        SwitchRow(
+            title = "Adaptive 120 Hz Display",
+            subtitle = "Animates UI up to 120 Hz when idle; steps down to 60 Hz while a model is loading or running",
+            checked = tuning.adaptiveHighRefreshRate,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(adaptiveHighRefreshRate = checked) } },
+            modifier = Modifier.testTag("adaptive_refresh_switch"),
         )
 
         HorizontalDivider()
@@ -561,10 +570,11 @@ private fun SwitchRow(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)

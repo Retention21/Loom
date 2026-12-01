@@ -19,11 +19,12 @@ data class InferenceTuningConfig(
     val topP: Float = 0.92f,
     val maxGenerateTokens: Int = 512,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
-    val lorebookAutoIntervalN: Int = 4,
+    val lorebookAutoIntervalN: Int = 50,
     val lorebookTokenBudget: Int = 384,
     val lorebookRulesPrompt: String = DEFAULT_LOREBOOK_RULES,
     val unloadOnBackground: Boolean = true,
     val showTelemetryStrip: Boolean = true,
+    val adaptiveHighRefreshRate: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = true,
 )

@@ -516,6 +516,10 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         updateTuning { it.copy(themePreference = pref) }
     }
 
+    fun toggleTelemetryStrip() {
+        updateTuning { it.copy(showTelemetryStrip = !it.showTelemetryStrip) }
+    }
+
     fun refreshRamNow() {
         coordinator.refreshRamTelemetry()
     }

@@ -2,22 +2,23 @@ package com.example.llm
 
 import android.content.Context
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import com.example.data.local.ImportedModelEntity
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
+import com.llamatik.core.platform.GenStream
+import com.llamatik.core.platform.LlamaBridge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.nehuatl.llamacpp.LlamaAndroid
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,17 +26,19 @@ import java.util.concurrent.atomic.AtomicReference
 
 class LlamaCppEngineAdapter(
     private val appContext: Context,
+    private val onLocalPathStaged: (suspend (Long, String) -> Unit)? = null,
+    private val onStatusUpdate: ((String) -> Unit)? = null,
 ) : LlmInferenceEngine {
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "PocketLM-LlamaCpp").apply { priority = Thread.NORM_PRIORITY }
+        Thread(runnable, "Loom-LlamaCpp").apply { priority = Thread.NORM_PRIORITY }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
-    private val llama = LlamaAndroid(appContext.contentResolver)
 
-    private var contextId: Int? = null
+    private var activePfd: ParcelFileDescriptor? = null
+    private var loadedContextLength: Int = 2048
+    private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
-    private val activeTokenChannel = AtomicReference<Channel<String>?>(null)
 
     override val engineType: InferenceEngineType = InferenceEngineType.LLAMA_CPP
 
@@ -66,53 +69,111 @@ class LlamaCppEngineAdapter(
             null
         }
 
-        val params = mutableMapOf<String, Any>(
-            "n_ctx" to contextLength,
-            "n_threads" to tuning.cpuThreads.coerceIn(1, 8),
-            "n_batch" to 256,
-            "use_mmap" to tuning.useMmap,
-            "use_mlock" to false,
-            "flash_attn" to true,
-            "n_gpu_layers" to 0,
-            "embedding" to false,
+        applyBridgeParams(
+            contextLength = contextLength,
+            tuning = tuning,
+            temperature = tuning.temperature,
+            topK = tuning.topK,
+            topP = tuning.topP,
+            maxTokens = tuning.maxGenerateTokens,
         )
 
-        val localPath = model.localPath
-        if (!localPath.isNullOrBlank() && File(localPath).exists()) {
-            params["model"] = localPath
-        } else {
-            val uri = Uri.parse(model.uriString)
-            val fd = runCatching {
-                appContext.contentResolver.openFileDescriptor(uri, "r")?.detachFd()
-            }.getOrNull() ?: return@withContext EngineLoadResult.Failure(
-                "Unable to access GGUF file descriptor. Please re-import the model."
-            )
-            params["model"] = model.uriString
-            params["model_fd"] = fd
-        }
-
-        val result = runCatching {
-            llama.startEngine(params) { tokenText ->
-                if (tokenText.isNotEmpty()) {
-                    activeTokenChannel.get()?.trySend(tokenText)
-                }
+        val existingLocalPath = model.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        if (existingLocalPath != null) {
+            if (!ModelStorageHelper.verifyGgufFileMagic(existingLocalPath)) {
+                return@withContext EngineLoadResult.Failure(
+                    "Invalid GGUF header in ${model.displayName}. The file may be corrupted or incomplete."
+                )
             }
+            val loaded = runCatching { LlamaBridge.initGenerateModel(existingLocalPath) }
+            if (loaded.getOrDefault(false)) {
+                isModelLoaded.set(true)
+                loadedContextLength = contextLength
+                loadedModelId = model.id
+                activeBackend = HardwareBackend.CPU
+                return@withContext EngineLoadResult.Success(
+                    actualBackend = HardwareBackend.CPU,
+                    fallbackNotice = fallbackNotice,
+                )
+            }
+            val cause = loaded.exceptionOrNull()?.message
+            return@withContext EngineLoadResult.Failure(
+                cause ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Check available RAM or lower n_ctx."
+            )
         }
 
-        val map = result.getOrNull()
-        val id = (map?.get("contextId") as? Number)?.toInt()
-        if (result.isFailure || id == null) {
-            val err = result.exceptionOrNull()?.message ?: "Failed to initialize llama.cpp context."
-            return@withContext EngineLoadResult.Failure(err)
+        val uri = Uri.parse(model.uriString)
+        if (!ModelStorageHelper.verifyGgufUriMagic(appContext, uri)) {
+            return@withContext EngineLoadResult.Failure(
+                "Unable to verify GGUF header for ${model.displayName}. Ensure read permission is valid and the download completed."
+            )
         }
 
-        contextId = id
-        loadedModelId = model.id
-        activeBackend = HardwareBackend.CPU
-        EngineLoadResult.Success(
-            actualBackend = HardwareBackend.CPU,
-            fallbackNotice = fallbackNotice,
+        // 1. Try zero-copy SAF file descriptor path (/proc/self/fd/<fd>) first
+        val pfd = ModelStorageHelper.openReadOnlyFd(appContext, uri)
+        if (pfd != null) {
+            val fdPath = "/proc/self/fd/${pfd.fd}"
+            val fdResult = runCatching { LlamaBridge.initGenerateModel(fdPath) }
+            if (fdResult.getOrDefault(false)) {
+                activePfd = pfd
+                isModelLoaded.set(true)
+                loadedContextLength = contextLength
+                loadedModelId = model.id
+                activeBackend = HardwareBackend.CPU
+                return@withContext EngineLoadResult.Success(
+                    actualBackend = HardwareBackend.CPU,
+                    fallbackNotice = fallbackNotice,
+                )
+            }
+            runCatching { pfd.close() }
+        }
+
+        // 2. Provider didn't allow mmap on /proc/self/fd/<fd>: stage once into app-private storage and retry
+        onStatusUpdate?.invoke("Staging ${model.displayName} for mmap...")
+        val stagedResult = runCatching {
+            ModelStorageHelper.stageModelToPrivateStorage(
+                context = appContext,
+                uri = uri,
+                fileName = model.displayName,
+                totalBytes = model.fileSizeBytes,
+                onProgress = { pct ->
+                    onStatusUpdate?.invoke("Staging ${model.displayName} (${(pct * 100).toInt()}%)...")
+                },
+            )
+        }
+        val stagedPath = stagedResult.getOrNull()
+            ?: return@withContext EngineLoadResult.Failure(
+                "Failed to stage GGUF file: ${stagedResult.exceptionOrNull()?.message ?: "IO error"}"
+            )
+
+        onLocalPathStaged?.invoke(model.id, stagedPath)
+
+        onStatusUpdate?.invoke("Loading ${model.displayName} (llama.cpp)...")
+        applyBridgeParams(
+            contextLength = contextLength,
+            tuning = tuning,
+            temperature = tuning.temperature,
+            topK = tuning.topK,
+            topP = tuning.topP,
+            maxTokens = tuning.maxGenerateTokens,
         )
+
+        val retryLoaded = runCatching { LlamaBridge.initGenerateModel(stagedPath) }
+        if (retryLoaded.getOrDefault(false)) {
+            isModelLoaded.set(true)
+            loadedContextLength = contextLength
+            loadedModelId = model.id
+            activeBackend = HardwareBackend.CPU
+            return@withContext EngineLoadResult.Success(
+                actualBackend = HardwareBackend.CPU,
+                fallbackNotice = fallbackNotice
+                    ?: "Staged ${model.displayName} locally for mmap after provider FD fallback.",
+            )
+        }
+
+        val err = retryLoaded.exceptionOrNull()?.message
+            ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Ensure free RAM is sufficient or reduce n_ctx in Tuning."
+        EngineLoadResult.Failure(err)
     }
 
     override fun generateStream(
@@ -121,25 +182,44 @@ class LlamaCppEngineAdapter(
         systemInstruction: String,
         tuning: InferenceTuningConfig,
     ): Flow<String> = channelFlow {
-        val ctxId = contextId ?: throw IllegalStateException("llama.cpp model not loaded.")
+        if (!isModelLoaded.get()) {
+            throw IllegalStateException("llama.cpp model not loaded.")
+        }
+
         val tokenChannel = Channel<String>(Channel.UNLIMITED)
-        activeTokenChannel.set(tokenChannel)
+        val errorRef = AtomicReference<String?>(null)
         isGenerating.set(true)
 
-        val formattedPrompt = formatChatPrompt(ctxId, history, userPrompt, systemInstruction)
-        val completionParams = mapOf<String, Any>(
-            "prompt" to formattedPrompt,
-            "temperature" to tuning.temperature.toDouble(),
-            "top_k" to tuning.topK,
-            "top_p" to tuning.topP.toDouble(),
-            "n_predict" to tuning.maxGenerateTokens,
-            "emit_partial_completion" to true,
-            "stop" to listOf("<|im_end|>", "<|eot_id|>", "</s>", "<end_of_turn>"),
+        val formattedPrompt = formatChatPrompt(history, userPrompt, systemInstruction)
+        applyBridgeParams(
+            contextLength = loadedContextLength,
+            tuning = tuning,
+            temperature = tuning.temperature,
+            topK = tuning.topK,
+            topP = tuning.topP,
+            maxTokens = tuning.maxGenerateTokens,
         )
 
-        val completionJob = launch(dispatcher) {
+        val streamCallback = object : GenStream {
+            override fun onDelta(delta: String) {
+                if (delta.isNotEmpty()) {
+                    tokenChannel.trySend(delta)
+                }
+            }
+
+            override fun onComplete() {
+                tokenChannel.close()
+            }
+
+            override fun onError(message: String) {
+                errorRef.compareAndSet(null, message)
+                tokenChannel.close()
+            }
+        }
+
+        val generationJob = launch(dispatcher) {
             try {
-                llama.launchCompletion(ctxId, completionParams)
+                LlamaBridge.generateStream(formattedPrompt, streamCallback)
             } finally {
                 tokenChannel.close()
             }
@@ -149,13 +229,15 @@ class LlamaCppEngineAdapter(
             for (token in tokenChannel) {
                 send(token)
             }
-            completionJob.join()
+            generationJob.join()
+            errorRef.get()?.takeIf { it.isNotBlank() }?.let { err ->
+                throw IllegalStateException(err)
+            }
         } catch (ce: CancellationException) {
-            runCatching { llama.stopCompletion(ctxId) }
+            runCatching { LlamaBridge.nativeCancelGenerate() }
             throw ce
         } finally {
             isGenerating.set(false)
-            activeTokenChannel.compareAndSet(tokenChannel, null)
             tokenChannel.close()
         }
     }.flowOn(dispatcher)
@@ -166,50 +248,78 @@ class LlamaCppEngineAdapter(
         tuning: InferenceTuningConfig,
         maxTokens: Int,
     ): String = withContext(dispatcher) {
-        val ctxId = contextId ?: throw IllegalStateException("llama.cpp model not loaded.")
+        if (!isModelLoaded.get()) {
+            throw IllegalStateException("llama.cpp model not loaded.")
+        }
+
         isGenerating.set(true)
         val output = StringBuilder()
-        val collectorChannel = Channel<String>(Channel.UNLIMITED)
-        activeTokenChannel.set(collectorChannel)
+        val errorRef = AtomicReference<String?>(null)
 
-        val formatted = formatChatPrompt(ctxId, emptyList(), prompt, systemInstruction)
-        val params = mapOf<String, Any>(
-            "prompt" to formatted,
-            "temperature" to 0.2,
-            "top_k" to 20,
-            "top_p" to 0.85,
-            "n_predict" to maxTokens,
-            "emit_partial_completion" to true,
-            "stop" to listOf("<|im_end|>", "<|eot_id|>", "</s>", "<end_of_turn>"),
+        val formattedPrompt = formatChatPrompt(emptyList(), prompt, systemInstruction)
+        applyBridgeParams(
+            contextLength = loadedContextLength,
+            tuning = tuning,
+            temperature = 0.2f,
+            topK = 20,
+            topP = 0.85f,
+            maxTokens = maxTokens,
         )
 
+        val callback = object : GenStream {
+            override fun onDelta(delta: String) {
+                output.append(delta)
+            }
+
+            override fun onComplete() = Unit
+
+            override fun onError(message: String) {
+                errorRef.compareAndSet(null, message)
+            }
+        }
+
         try {
-            val result = llama.launchCompletion(ctxId, params)
-            while (true) {
-                val chunk = collectorChannel.tryReceive().getOrNull() ?: break
-                output.append(chunk)
+            LlamaBridge.generateStream(formattedPrompt, callback)
+            errorRef.get()?.takeIf { it.isNotBlank() }?.let { err ->
+                if (output.isEmpty()) throw IllegalStateException(err)
             }
-            if (output.isNotEmpty()) {
-                output.toString()
-            } else {
-                (result?.get("text") as? String).orEmpty()
-            }
+            output.toString()
         } finally {
             isGenerating.set(false)
-            activeTokenChannel.compareAndSet(collectorChannel, null)
-            collectorChannel.close()
         }
     }
 
-    private suspend fun formatChatPrompt(
-        ctxId: Int,
+    private fun applyBridgeParams(
+        contextLength: Int,
+        tuning: InferenceTuningConfig,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        maxTokens: Int,
+    ) {
+        LlamaBridge.updateGenerateParams(
+            temperature,
+            maxTokens.coerceAtLeast(32),
+            topP.coerceIn(0.05f, 1.0f),
+            topK.coerceAtLeast(1),
+            1.1f,
+            contextLength.coerceAtLeast(256),
+            tuning.cpuThreads.coerceIn(1, 8),
+            tuning.useMmap,
+            true,
+            minOf(256, contextLength.coerceAtLeast(64)),
+            0,
+        )
+    }
+
+    private fun formatChatPrompt(
         history: List<ChatTurn>,
         userPrompt: String,
         systemInstruction: String,
     ): String {
-        val messages = buildList {
+        val pairs = buildList {
             if (systemInstruction.isNotBlank()) {
-                add(mapOf("role" to "system", "content" to systemInstruction))
+                add("system" to systemInstruction)
             }
             history.takeLast(8).forEach { turn ->
                 val roleStr = when (turn.role) {
@@ -217,13 +327,13 @@ class LlamaCppEngineAdapter(
                     MessageRole.ASSISTANT -> "assistant"
                     MessageRole.SYSTEM -> "system"
                 }
-                add(mapOf("role" to roleStr, "content" to turn.content))
+                add(roleStr to turn.content)
             }
-            add(mapOf("role" to "user", "content" to userPrompt))
+            add("user" to userPrompt)
         }
 
         val templated = runCatching {
-            llama.getFormattedChat(ctxId, messages, "").firstOrNull()
+            LlamaBridge.applyChatTemplate(pairs, true)
         }.getOrNull()
 
         if (!templated.isNullOrBlank()) return templated
@@ -244,24 +354,27 @@ class LlamaCppEngineAdapter(
     }
 
     override suspend fun cancelGeneration() {
-        val ctxId = contextId ?: return
-        runCatching { llama.stopCompletion(ctxId) }
+        if (isGenerating.get()) {
+            runCatching { LlamaBridge.nativeCancelGenerate() }
+        }
     }
 
     override suspend fun release() {
+        if (isGenerating.get()) {
+            runCatching { LlamaBridge.nativeCancelGenerate() }
+        }
         withContext(dispatcher) {
             releaseInternal()
         }
     }
 
-    private suspend fun releaseInternal() {
-        val ctxId = contextId ?: return
-        if (isGenerating.get()) {
-            runCatching { llama.stopCompletion(ctxId) }
+    private fun releaseInternal() {
+        if (isModelLoaded.get()) {
+            runCatching { LlamaBridge.shutdown() }
         }
-        activeTokenChannel.getAndSet(null)?.close()
-        runCatching { llama.releaseContext(ctxId) }
-        contextId = null
+        runCatching { activePfd?.close() }
+        activePfd = null
+        isModelLoaded.set(false)
         loadedModelId = null
     }
 

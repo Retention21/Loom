@@ -32,6 +32,7 @@ class TuningPreferencesStore(private val context: Context) {
         val LOREBOOK_RULES = stringPreferencesKey("lorebook_rules_prompt")
         val UNLOAD_ON_BACKGROUND = booleanPreferencesKey("unload_on_background")
         val SHOW_TELEMETRY = booleanPreferencesKey("show_telemetry_strip")
+        val ADAPTIVE_HIGH_REFRESH = booleanPreferencesKey("adaptive_high_refresh_rate")
         val THEME_PREF = stringPreferencesKey("theme_preference")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
     }
@@ -52,11 +53,12 @@ class TuningPreferencesStore(private val context: Context) {
             maxGenerateTokens = prefs[Keys.MAX_TOKENS] ?: 512,
             systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                 ?: "You are a concise, helpful, offline local assistant.",
-            lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 4,
+            lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 50,
             lorebookTokenBudget = prefs[Keys.LOREBOOK_BUDGET] ?: 384,
             lorebookRulesPrompt = prefs[Keys.LOREBOOK_RULES] ?: DEFAULT_LOREBOOK_RULES,
             unloadOnBackground = prefs[Keys.UNLOAD_ON_BACKGROUND] ?: true,
             showTelemetryStrip = prefs[Keys.SHOW_TELEMETRY] ?: true,
+            adaptiveHighRefreshRate = prefs[Keys.ADAPTIVE_HIGH_REFRESH] ?: true,
             themePreference = themePref,
             dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
         )
@@ -75,11 +77,12 @@ class TuningPreferencesStore(private val context: Context) {
                 maxGenerateTokens = prefs[Keys.MAX_TOKENS] ?: 512,
                 systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                     ?: "You are a concise, helpful, offline local assistant.",
-                lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 4,
+                lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 50,
                 lorebookTokenBudget = prefs[Keys.LOREBOOK_BUDGET] ?: 384,
                 lorebookRulesPrompt = prefs[Keys.LOREBOOK_RULES] ?: DEFAULT_LOREBOOK_RULES,
                 unloadOnBackground = prefs[Keys.UNLOAD_ON_BACKGROUND] ?: true,
                 showTelemetryStrip = prefs[Keys.SHOW_TELEMETRY] ?: true,
+                adaptiveHighRefreshRate = prefs[Keys.ADAPTIVE_HIGH_REFRESH] ?: true,
                 themePreference = prefs[Keys.THEME_PREF]?.let {
                     runCatching { ThemePreference.valueOf(it) }.getOrNull()
                 } ?: ThemePreference.SYSTEM,
@@ -100,6 +103,7 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.LOREBOOK_RULES] = updated.lorebookRulesPrompt
             prefs[Keys.UNLOAD_ON_BACKGROUND] = updated.unloadOnBackground
             prefs[Keys.SHOW_TELEMETRY] = updated.showTelemetryStrip
+            prefs[Keys.ADAPTIVE_HIGH_REFRESH] = updated.adaptiveHighRefreshRate
             prefs[Keys.THEME_PREF] = updated.themePreference.name
             prefs[Keys.DYNAMIC_COLOR] = updated.dynamicColor
         }

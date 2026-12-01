@@ -53,7 +53,7 @@ fun AppDrawerContent(
                 .padding(horizontal = 12.dp, vertical = 16.dp),
         ) {
             Text(
-                text = "PocketLM",
+                text = "Loom",
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )

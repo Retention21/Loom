@@ -3,11 +3,13 @@ package com.example.llm
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import com.example.data.model.ModelFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 
 data class InspectedModelUri(
@@ -18,6 +20,8 @@ data class InspectedModelUri(
 )
 
 object ModelStorageHelper {
+
+    private val GGUF_MAGIC = byteArrayOf(0x47, 0x47, 0x55, 0x46) // "GGUF"
 
     fun inspectUri(context: Context, uri: Uri): InspectedModelUri? {
         val resolver = context.contentResolver
@@ -66,10 +70,28 @@ object ModelStorageHelper {
         )
     }
 
+    fun verifyGgufFileMagic(path: String): Boolean = runCatching {
+        val header = ByteArray(4)
+        FileInputStream(File(path)).use { input ->
+            input.read(header) == 4 && header.contentEquals(GGUF_MAGIC)
+        }
+    }.getOrDefault(false)
+
+    fun verifyGgufUriMagic(context: Context, uri: Uri): Boolean = runCatching {
+        val header = ByteArray(4)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            input.read(header) == 4 && header.contentEquals(GGUF_MAGIC)
+        } ?: false
+    }.getOrDefault(false)
+
+    fun openReadOnlyFd(context: Context, uri: Uri): ParcelFileDescriptor? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")
+    }.getOrNull()
+
     /**
      * Stages a model file into app-private storage (`filesDir/models/`) when a direct
-     * filesystem path is required (e.g., LiteRT-LM EngineConfig or non-persistable URIs).
-     * GGUF models with persistable SAF URIs skip copying to preserve zero-copy mmap & storage.
+     * filesystem path is required (e.g., LiteRT-LM EngineConfig, non-persistable URIs,
+     * or fallback when `/proc/self/fd/<fd>` cannot be mmapped).
      */
     suspend fun stageModelToPrivateStorage(
         context: Context,
@@ -84,20 +106,25 @@ object ModelStorageHelper {
         val buffer = ByteArray(1024 * 1024)
         var copied = 0L
 
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read <= 0) break
-                    output.write(buffer, 0, read)
-                    copied += read
-                    if (totalBytes > 0L) {
-                        onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(destFile).use { output ->
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read <= 0) break
+                        output.write(buffer, 0, read)
+                        copied += read
+                        if (totalBytes > 0L) {
+                            onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                        }
                     }
+                    output.flush()
                 }
-                output.flush()
-            }
-        } ?: error("Unable to open selected model file stream.")
+            } ?: error("Unable to open selected model file stream.")
+        } catch (t: Throwable) {
+            runCatching { destFile.delete() }
+            throw t
+        }
 
         destFile.absolutePath
     }

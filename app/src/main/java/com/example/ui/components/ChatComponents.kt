@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -76,9 +77,11 @@ fun ChatTopBar(
     modelState: ActiveModelState,
     loreCount: Int,
     isUpdatingLore: Boolean,
+    showTelemetry: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenModelSheet: () -> Unit,
     onOpenLorebook: () -> Unit,
+    onToggleTelemetry: () -> Unit,
     onNewChat: () -> Unit,
 ) {
     TopAppBar(
@@ -107,7 +110,7 @@ fun ChatTopBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     if (modelState.isLoading || isUpdatingLore) {
                         CircularProgressIndicator(
@@ -140,7 +143,7 @@ fun ChatTopBar(
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 155.dp),
+                        modifier = Modifier.widthIn(max = 136.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Icon(
@@ -153,6 +156,24 @@ fun ChatTopBar(
             }
         },
         actions = {
+            IconButton(
+                onClick = onToggleTelemetry,
+                modifier = Modifier.testTag("toggle_telemetry_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Speed,
+                    contentDescription = if (showTelemetry) {
+                        "Hide live telemetry strip"
+                    } else {
+                        "Show live telemetry strip"
+                    },
+                    tint = if (showTelemetry) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
             IconButton(
                 onClick = onOpenLorebook,
                 modifier = Modifier.testTag("lorebook_button"),
@@ -601,7 +622,7 @@ fun ComposerBar(
                 ) {
                     if (inputText.isEmpty()) {
                         Text(
-                            text = "Message PocketLM (or /lore update)",
+                            text = "Message Loom (or /lore update)",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

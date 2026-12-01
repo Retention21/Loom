@@ -3,6 +3,13 @@ package com.example.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -119,12 +126,14 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                     modelState = modelState,
                     loreCount = loreEntries.size,
                     isUpdatingLore = uiState.isUpdatingLorebook,
+                    showTelemetry = tuning.showTelemetryStrip,
                     onOpenDrawer = { scope.launch { drawerState.open() } },
                     onOpenModelSheet = {
                         modelSheetTab = 0
                         showModelSheet = true
                     },
                     onOpenLorebook = { showLorebookSheet = true },
+                    onToggleTelemetry = { viewModel.toggleTelemetryStrip() },
                     onNewChat = { viewModel.startNewChat() },
                 )
             },
@@ -149,7 +158,11 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                if (tuning.showTelemetryStrip) {
+                AnimatedVisibility(
+                    visible = tuning.showTelemetryStrip,
+                    enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                    exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+                ) {
                     TelemetryStrip(
                         telemetry = telemetry,
                         modelState = modelState,

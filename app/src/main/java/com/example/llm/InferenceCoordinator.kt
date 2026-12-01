@@ -32,12 +32,20 @@ class InferenceCoordinator(
 ) {
     private val engineMutex = Mutex()
     private val litertAdapter = LiteRtLmEngineAdapter(appContext)
-    private val llamaAdapter = LlamaCppEngineAdapter(appContext)
-
-    private var activeAdapter: LlmInferenceEngine? = null
-
     private val _modelState = MutableStateFlow(ActiveModelState())
     val modelState: StateFlow<ActiveModelState> = _modelState.asStateFlow()
+
+    private val llamaAdapter = LlamaCppEngineAdapter(
+        appContext = appContext,
+        onLocalPathStaged = { modelId, path ->
+            repository.updateModelLocalPath(modelId, path)
+        },
+        onStatusUpdate = { status ->
+            _modelState.update { it.copy(loadingStatus = status) }
+        },
+    )
+
+    private var activeAdapter: LlmInferenceEngine? = null
 
     private val _telemetry = MutableStateFlow(
         InferenceTelemetry(
@@ -95,10 +103,11 @@ class InferenceCoordinator(
         when (result) {
             is EngineLoadResult.Success -> {
                 activeAdapter = targetAdapter
-                val label = "${model.preferredEngine.displayName} · ${result.actualBackend.name}"
+                val latestModel = repository.getModelById(model.id) ?: model
+                val label = "${latestModel.preferredEngine.displayName} · ${result.actualBackend.name}"
                 _modelState.value = ActiveModelState(
-                    loadedModel = model,
-                    activeEngineType = model.preferredEngine,
+                    loadedModel = latestModel,
+                    activeEngineType = latestModel.preferredEngine,
                     activeBackend = result.actualBackend,
                     isLoading = false,
                 )

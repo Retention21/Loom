@@ -45,6 +45,9 @@ interface ModelDao {
     @Query("UPDATE imported_models SET role = :role, isActiveForRole = :isActive WHERE id = :id")
     suspend fun updateRole(id: Long, role: ModelRole, isActive: Boolean)
 
+    @Query("UPDATE imported_models SET localPath = :localPath WHERE id = :id")
+    suspend fun updateLocalPath(id: Long, localPath: String)
+
     @Query("DELETE FROM imported_models WHERE id = :id")
     suspend fun deleteModelById(id: Long)
 }

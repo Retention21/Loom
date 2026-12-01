@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "PocketLM"
+rootProject.name = "Loom"
 
 include(":app")
