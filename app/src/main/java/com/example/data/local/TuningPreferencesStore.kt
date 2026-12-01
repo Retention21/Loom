@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.DEFAULT_LOREBOOK_RULES
 import com.example.data.model.InferenceTuningConfig
+import com.example.llm.CpuTopologyHelper
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -22,6 +23,8 @@ class TuningPreferencesStore(private val context: Context) {
         val LOREBOOK_CONTEXT = intPreferencesKey("lorebook_context_length")
         val CPU_THREADS = intPreferencesKey("cpu_threads")
         val USE_MMAP = booleanPreferencesKey("use_mmap")
+        val HALF_KV_CACHE = booleanPreferencesKey("half_kv_cache")
+        val USE_FP16_ACTIVATIONS = booleanPreferencesKey("use_fp16_activations")
         val TEMPERATURE = floatPreferencesKey("temperature")
         val TOP_K = intPreferencesKey("top_k")
         val TOP_P = floatPreferencesKey("top_p")
@@ -37,6 +40,8 @@ class TuningPreferencesStore(private val context: Context) {
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
     }
 
+    private fun defaultThreads(): Int = CpuTopologyHelper.detectedProfile.bigCoreCount
+
     val configFlow: Flow<InferenceTuningConfig> = context.tuningDataStore.data.map { prefs ->
         val themePref = prefs[Keys.THEME_PREF]?.let {
             runCatching { ThemePreference.valueOf(it) }.getOrNull()
@@ -45,8 +50,10 @@ class TuningPreferencesStore(private val context: Context) {
         InferenceTuningConfig(
             chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
             lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
-            cpuThreads = prefs[Keys.CPU_THREADS] ?: 4,
+            cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
             useMmap = prefs[Keys.USE_MMAP] ?: true,
+            halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
+            useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: true,
             temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
             topK = prefs[Keys.TOP_K] ?: 40,
             topP = prefs[Keys.TOP_P] ?: 0.92f,
@@ -69,8 +76,10 @@ class TuningPreferencesStore(private val context: Context) {
             val current = InferenceTuningConfig(
                 chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
                 lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
-                cpuThreads = prefs[Keys.CPU_THREADS] ?: 4,
+                cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
                 useMmap = prefs[Keys.USE_MMAP] ?: true,
+                halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
+                useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: true,
                 temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
                 topK = prefs[Keys.TOP_K] ?: 40,
                 topP = prefs[Keys.TOP_P] ?: 0.92f,
@@ -93,6 +102,8 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.LOREBOOK_CONTEXT] = updated.lorebookContextLength
             prefs[Keys.CPU_THREADS] = updated.cpuThreads
             prefs[Keys.USE_MMAP] = updated.useMmap
+            prefs[Keys.HALF_KV_CACHE] = updated.halfKvCache
+            prefs[Keys.USE_FP16_ACTIVATIONS] = updated.useFp16Activations
             prefs[Keys.TEMPERATURE] = updated.temperature
             prefs[Keys.TOP_K] = updated.topK
             prefs[Keys.TOP_P] = updated.topP

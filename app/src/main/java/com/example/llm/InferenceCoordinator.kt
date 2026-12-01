@@ -99,7 +99,8 @@ class InferenceCoordinator(
             InferenceEngineType.LLAMA_CPP -> llamaAdapter
         }
 
-        val result = targetAdapter.loadModel(model, contextLength, tuning)
+        val effectiveCtx = tuning.effectiveContextLength(contextLength)
+        val result = targetAdapter.loadModel(model, effectiveCtx, tuning)
         when (result) {
             is EngineLoadResult.Success -> {
                 activeAdapter = targetAdapter
@@ -154,6 +155,7 @@ class InferenceCoordinator(
         userPrompt: String,
         systemInstruction: String,
         tuning: InferenceTuningConfig,
+        conversationId: Long? = null,
     ): Flow<String> {
         val adapter = activeAdapter
             ?: throw IllegalStateException("No active inference engine loaded.")
@@ -161,7 +163,13 @@ class InferenceCoordinator(
         var firstTokenMs = 0L
         var tokenCount = 0
 
-        return adapter.generateStream(history, userPrompt, systemInstruction, tuning)
+        return adapter.generateStream(
+            history = history,
+            userPrompt = userPrompt,
+            systemInstruction = systemInstruction,
+            tuning = tuning,
+            conversationId = conversationId,
+        )
             .onEach { chunk ->
                 if (chunk.isNotEmpty()) {
                     if (firstTokenMs == 0L) {

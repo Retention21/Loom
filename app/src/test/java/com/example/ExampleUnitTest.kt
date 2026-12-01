@@ -86,6 +86,30 @@ class ExampleUnitTest {
         assertEquals(50, defaults.lorebookAutoIntervalN)
         assertTrue(defaults.adaptiveHighRefreshRate)
         assertTrue(defaults.showTelemetryStrip)
+        assertFalse(defaults.halfKvCache)
+        assertTrue(defaults.useFp16Activations)
+        assertEquals(2048, defaults.effectiveContextLength(2048))
+        val halved = defaults.copy(halfKvCache = true)
+        assertEquals(1024, halved.effectiveContextLength(2048))
+        assertEquals(512, halved.effectiveContextLength(512))
+    }
+
+    @Test
+    fun cpuTopologyHelper_excludesEfficiencyCoresFromBigCoreCount() {
+        // 1+3+4 SoC: 4 little cores @ 1.8GHz, 3 big @ 2.8GHz, 1 prime @ 3.3GHz -> 4 big cores
+        val profile134 = com.example.llm.CpuTopologyHelper.computeBigCoreProfile(
+            listOf(1800000, 1800000, 1800000, 1800000, 2800000, 2800000, 2800000, 3300000)
+        )
+        assertTrue(profile134.hasHeterogeneousClusters)
+        assertEquals(8, profile134.totalCores)
+        assertEquals(4, profile134.bigCoreCount)
+        assertEquals(3300, profile134.maxBigFreqMhz)
+
+        // 2+6 SoC: 6 little @ 2.0GHz, 2 big @ 3.0GHz -> 2 big cores
+        val profile26 = com.example.llm.CpuTopologyHelper.computeBigCoreProfile(
+            listOf(2000000, 2000000, 2000000, 2000000, 2000000, 2000000, 3000000, 3000000)
+        )
+        assertEquals(2, profile26.bigCoreCount)
     }
 
     @Test

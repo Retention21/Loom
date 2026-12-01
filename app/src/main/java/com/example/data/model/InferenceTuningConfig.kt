@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import com.example.llm.CpuTopologyHelper
 import com.example.ui.theme.ThemePreference
 
 const val DEFAULT_LOREBOOK_RULES: String =
@@ -12,8 +13,10 @@ const val DEFAULT_LOREBOOK_RULES: String =
 data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
     val lorebookContextLength: Int = 1024,
-    val cpuThreads: Int = 4,
+    val cpuThreads: Int = CpuTopologyHelper.detectedProfile.bigCoreCount,
     val useMmap: Boolean = true,
+    val halfKvCache: Boolean = false,
+    val useFp16Activations: Boolean = true,
     val temperature: Float = 0.7f,
     val topK: Int = 40,
     val topP: Float = 0.92f,
@@ -27,4 +30,12 @@ data class InferenceTuningConfig(
     val adaptiveHighRefreshRate: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = true,
-)
+) {
+    fun effectiveContextLength(baseContextLength: Int): Int {
+        return if (halfKvCache) {
+            (baseContextLength / 2).coerceAtLeast(512)
+        } else {
+            baseContextLength
+        }
+    }
+}

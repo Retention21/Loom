@@ -37,6 +37,7 @@ interface LlmInferenceEngine {
         userPrompt: String,
         systemInstruction: String,
         tuning: InferenceTuningConfig,
+        conversationId: Long? = null,
     ): Flow<String>
 
     suspend fun generateSingleShot(

@@ -149,7 +149,11 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 ModelFormat.GGUF -> InferenceEngineType.LLAMA_CPP
             }
             val defaultBackend = when (defaultEngine) {
-                InferenceEngineType.LITERT_LM -> HardwareBackend.GPU
+                InferenceEngineType.LITERT_LM -> if (com.example.llm.LiteRtGpuEnvironment.isEmulator()) {
+                    HardwareBackend.CPU
+                } else {
+                    HardwareBackend.GPU
+                }
                 InferenceEngineType.LLAMA_CPP -> HardwareBackend.CPU
             }
 
@@ -353,6 +357,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                     userPrompt = text,
                     systemInstruction = combinedSystemPrompt,
                     tuning = tuning,
+                    conversationId = convId,
                 ).collect { chunk ->
                     replyBuffer.append(chunk)
                     _uiState.update { it.copy(streamingContent = replyBuffer.toString()) }

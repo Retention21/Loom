@@ -34,6 +34,7 @@ class LlamaCppEngineAdapter(
         Thread(runnable, "Loom-LlamaCpp").apply { priority = Thread.NORM_PRIORITY }
     }
     private val dispatcher = executor.asCoroutineDispatcher()
+    private val hintHelper = PerformanceHintHelper(appContext)
 
     private var activePfd: ParcelFileDescriptor? = null
     private var loadedContextLength: Int = 2048
@@ -181,6 +182,7 @@ class LlamaCppEngineAdapter(
         userPrompt: String,
         systemInstruction: String,
         tuning: InferenceTuningConfig,
+        conversationId: Long?,
     ): Flow<String> = channelFlow {
         if (!isModelLoaded.get()) {
             throw IllegalStateException("llama.cpp model not loaded.")
@@ -218,9 +220,11 @@ class LlamaCppEngineAdapter(
         }
 
         val generationJob = launch(dispatcher) {
+            val boost = hintHelper.beginForCurrentThread()
             try {
                 LlamaBridge.generateStream(formattedPrompt, streamCallback)
             } finally {
+                runCatching { boost.close() }
                 tokenChannel.close()
             }
         }
@@ -253,6 +257,7 @@ class LlamaCppEngineAdapter(
         }
 
         isGenerating.set(true)
+        val boost = hintHelper.beginForCurrentThread()
         val output = StringBuilder()
         val errorRef = AtomicReference<String?>(null)
 
@@ -285,6 +290,7 @@ class LlamaCppEngineAdapter(
             }
             output.toString()
         } finally {
+            runCatching { boost.close() }
             isGenerating.set(false)
         }
     }

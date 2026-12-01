@@ -56,6 +56,7 @@ import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 import com.example.llm.ActiveModelState
+import com.example.llm.CpuTopologyHelper
 import com.example.llm.TelemetryHelper
 import com.example.ui.theme.ThemePreference
 import kotlin.math.roundToInt
@@ -411,6 +412,8 @@ private fun TuningTabContent(
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
 ) {
     var systemPromptDraft by remember(tuning.systemPrompt) { mutableStateOf(tuning.systemPrompt) }
+    val cpuProfile = remember { CpuTopologyHelper.detectedProfile }
+    val effectiveChatCtx = tuning.effectiveContextLength(tuning.chatContextLength)
 
     Column(
         modifier = Modifier
@@ -423,7 +426,11 @@ private fun TuningTabContent(
         // Chat Context Length
         Column {
             Text(
-                text = "Chat Context (n_ctx): ${tuning.chatContextLength} tokens",
+                text = if (tuning.halfKvCache) {
+                    "Chat Context: ${tuning.chatContextLength} -> $effectiveChatCtx active KV tokens"
+                } else {
+                    "Chat Context (n_ctx): ${tuning.chatContextLength} tokens"
+                },
                 style = MaterialTheme.typography.labelLarge,
             )
             Text(
@@ -442,10 +449,18 @@ private fun TuningTabContent(
             }
         }
 
+        SwitchRow(
+            title = "Half KV Cache (50% RAM)",
+            subtitle = "Halves allocated KV-cache tokens ($effectiveChatCtx active) & excludes scratchpad channel tokens on next model load",
+            checked = tuning.halfKvCache,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(halfKvCache = checked) } },
+            modifier = Modifier.testTag("half_kv_cache_switch"),
+        )
+
         // Lorebook Model Context Length
         Column {
             Text(
-                text = "Lorebook Model Context: ${tuning.lorebookContextLength} tokens",
+                text = "Lorebook Model Context: ${tuning.effectiveContextLength(tuning.lorebookContextLength)} active tokens",
                 style = MaterialTheme.typography.labelLarge,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -459,19 +474,55 @@ private fun TuningTabContent(
             }
         }
 
-        // CPU Threads
+        // CPU Threads (Big-Core Aware)
         Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = "CPU Threads: ${tuning.cpuThreads} / ${cpuProfile.totalCores} cores",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                FilterChip(
+                    selected = tuning.cpuThreads == cpuProfile.bigCoreCount,
+                    onClick = { onUpdateTuning { it.copy(cpuThreads = cpuProfile.bigCoreCount) } },
+                    label = { Text("Big Cores (${cpuProfile.bigCoreCount})") },
+                    modifier = Modifier.testTag("match_big_cores_chip"),
+                )
+            }
             Text(
-                text = "CPU Threads: ${tuning.cpuThreads} (3–4 optimal for big.LITTLE)",
-                style = MaterialTheme.typography.labelLarge,
+                text = if (tuning.cpuThreads > cpuProfile.bigCoreCount && cpuProfile.hasHeterogeneousClusters) {
+                    "Above ${cpuProfile.bigCoreCount} big cores may spill onto slower efficiency cores."
+                } else {
+                    "Detected ${cpuProfile.bigCoreCount} performance cores" +
+                        (cpuProfile.maxBigFreqMhz?.let { " (up to ${it} MHz)" } ?: "") +
+                        "; uses PerformanceHintManager during generation."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (tuning.cpuThreads > cpuProfile.bigCoreCount && cpuProfile.hasHeterogeneousClusters) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
             )
             Slider(
                 value = tuning.cpuThreads.toFloat(),
                 onValueChange = { v -> onUpdateTuning { it.copy(cpuThreads = v.roundToInt()) } },
                 valueRange = 1f..8f,
                 steps = 6,
+                modifier = Modifier.testTag("cpu_threads_slider"),
             )
         }
+
+        SwitchRow(
+            title = "FP16 GPU Activations (LiteRT-LM)",
+            subtitle = "Halves GPU activation memory bandwidth when supported (takes effect on load)",
+            checked = tuning.useFp16Activations,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(useFp16Activations = checked) } },
+            modifier = Modifier.testTag("fp16_activations_switch"),
+        )
 
         SwitchRow(
             title = "Zero-Copy mmap (GGUF)",
