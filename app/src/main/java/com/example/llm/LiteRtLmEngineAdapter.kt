@@ -488,7 +488,7 @@ class LiteRtLmEngineAdapter(
                         append(systemInstruction.trim())
                         append('\n')
                     }
-                    append("Respond directly and concisely. Do not output <think> tags, scratchpads, or internal reasoning chains.")
+                    append("/no_think Answer directly with the final response only. Do not emit <think> tags, scratchpads, or internal step-by-step reasoning chains.")
                 }
             }
 

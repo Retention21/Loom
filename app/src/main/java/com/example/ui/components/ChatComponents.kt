@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -320,11 +321,13 @@ fun ChatMessageList(
     streamingContent: String,
     isGenerating: Boolean,
     enableThinkingMode: Boolean,
+    scrollToBottomNonce: Int = 0,
     onEditAndRegenerate: (Long, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
     var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
+    var lastHandledScrollNonce by remember { mutableIntStateOf(scrollToBottomNonce) }
 
     val totalCount by remember(messages.size, streamingContent.isNotEmpty(), isGenerating) {
         derivedStateOf {
@@ -340,8 +343,14 @@ fun ChatMessageList(
         }
     }
 
-    LaunchedEffect(messages.size, isGenerating) {
-        if (totalCount > 0 && (isAnchoredNearBottom || !isGenerating)) {
+    // Unconditionally scroll to the latest item every time the user sends a prompt or edits/regenerates
+    LaunchedEffect(scrollToBottomNonce, messages.size, isGenerating) {
+        if (totalCount <= 0) return@LaunchedEffect
+        val sendTriggered = scrollToBottomNonce != lastHandledScrollNonce
+        if (sendTriggered) {
+            lastHandledScrollNonce = scrollToBottomNonce
+            listState.animateScrollToItem(totalCount - 1)
+        } else if (isAnchoredNearBottom || !isGenerating) {
             listState.scrollToItem(totalCount - 1)
         }
     }

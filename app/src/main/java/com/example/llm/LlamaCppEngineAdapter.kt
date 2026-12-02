@@ -86,6 +86,8 @@ class LlamaCppEngineAdapter(
     override val runtimeDetail: String
         get() = if (useKleidiaiRuntime) "KleidiAI" else "NEON"
 
+    private var loadedModelDisplayName: String = ""
+
     override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
         lastTurnBenchmark.getAndSet(null)
 
@@ -102,46 +104,65 @@ class LlamaCppEngineAdapter(
 
         releaseInternal()
         lastTurnBenchmark.set(null)
+        LoomKleidiaiBridge.clearError()
 
-        val fallbackNotice = if (model.preferredBackend == HardwareBackend.GPU) {
+        val gpuFallbackNotice = if (model.preferredBackend == HardwareBackend.GPU) {
             "GPU acceleration uses LiteRT-LM; llama.cpp is running on optimized ARM CPU."
         } else {
             null
         }
 
-        val wantKleidiai = tuning.enableKleidiai && LoomKleidiaiBridge.ensureLoaded()
         val effectiveThreads = tuning.cpuThreads.coerceIn(1, 12)
+        val nCtxSafe = contextLength.coerceAtLeast(256)
 
-        val resolvedPath = resolveGgufReadablePath(model)
+        var resolvedPath = resolveGgufReadablePath(model)
             ?: return@withContext EngineLoadResult.Failure(
                 "Unable to access or verify GGUF header for ${model.displayName}."
             )
 
-        if (wantKleidiai) {
-            val rc = runCatching {
-                LoomKleidiaiBridge.nativeLoadModel(
-                    modelPath = resolvedPath,
-                    nCtx = contextLength.coerceAtLeast(256),
-                    nThreads = effectiveThreads,
-                    useMmap = true,
-                    halfKvCache = tuning.halfKvCache,
-                )
-            }.getOrDefault(-1)
-            if (rc == 0) {
-                useKleidiaiRuntime = true
-                onModelInitialized(model.id, contextLength, attachLegacySession = false)
-                val kernelNotice = if (LoomKleidiaiBridge.hasKleidiaiKernels()) {
-                    fallbackNotice
-                } else {
-                    fallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+        var kleidiaiFailureNotice: String? = null
+        if (tuning.enableKleidiai) {
+            val bridgeLoaded = LoomKleidiaiBridge.ensureLoaded()
+            if (!bridgeLoaded) {
+                kleidiaiFailureNotice = LoomKleidiaiBridge.lastDiagnosticError
+                    ?: "Native KleidiAI library unavailable on this ABI"
+            } else {
+                var rc = attemptNativeLoad(resolvedPath, nCtxSafe, effectiveThreads, useMmap = true, tuning.halfKvCache)
+                if (rc != 0 && resolvedPath.startsWith("/proc/self/fd/")) {
+                    // Content-provider FDs on some scoped-storage devices fail direct mmap/reopen;
+                    // stage to app-private storage so KleidiAI gets real POSIX mmap.
+                    runCatching { activePfd?.close() }
+                    activePfd = null
+                    val stagedPath = stageUriToLocalFile(model)
+                    if (stagedPath != null) {
+                        resolvedPath = stagedPath
+                        rc = attemptNativeLoad(resolvedPath, nCtxSafe, effectiveThreads, useMmap = true, tuning.halfKvCache)
+                    }
                 }
-                return@withContext EngineLoadResult.Success(
-                    actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = kernelNotice,
-                )
+                if (rc != 0) {
+                    // Retry without mmap in case file/align refuses mmap
+                    rc = attemptNativeLoad(resolvedPath, nCtxSafe, effectiveThreads, useMmap = false, tuning.halfKvCache)
+                }
+
+                if (rc == 0) {
+                    useKleidiaiRuntime = true
+                    loadedModelDisplayName = model.displayName
+                    onModelInitialized(model.id, contextLength, attachLegacySession = false)
+                    val kernelNotice = if (LoomKleidiaiBridge.hasKleidiaiKernels()) {
+                        gpuFallbackNotice
+                    } else {
+                        gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+                    }
+                    return@withContext EngineLoadResult.Success(
+                        actualBackend = HardwareBackend.CPU,
+                        fallbackNotice = kernelNotice,
+                    )
+                }
+
+                val detail = LoomKleidiaiBridge.lastDiagnosticError ?: "rc=$rc"
+                kleidiaiFailureNotice = "KleidiAI fallback to NEON ($detail)"
+                runCatching { LoomKleidiaiBridge.nativeRelease() }
             }
-            // Fall through cleanly to legacy NEON bridge if KleidiAI loader failed
-            runCatching { LoomKleidiaiBridge.nativeRelease() }
         }
 
         applyLegacyBridgeParams(
@@ -157,16 +178,67 @@ class LlamaCppEngineAdapter(
         val loaded = runCatching { LlamaBridge.initGenerateModel(resolvedPath) }
         if (loaded.getOrDefault(false)) {
             useKleidiaiRuntime = false
+            loadedModelDisplayName = model.displayName
             onModelInitialized(model.id, contextLength, attachLegacySession = true)
             return@withContext EngineLoadResult.Success(
                 actualBackend = HardwareBackend.CPU,
-                fallbackNotice = fallbackNotice,
+                fallbackNotice = kleidiaiFailureNotice ?: gpuFallbackNotice,
             )
         }
 
         val err = loaded.exceptionOrNull()?.message
+            ?: kleidiaiFailureNotice
             ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Ensure free RAM is sufficient or reduce n_ctx in Tuning."
         EngineLoadResult.Failure(err)
+    }
+
+    private fun attemptNativeLoad(
+        path: String,
+        nCtx: Int,
+        nThreads: Int,
+        useMmap: Boolean,
+        halfKvCache: Boolean,
+    ): Int {
+        val result = runCatching {
+            LoomKleidiaiBridge.nativeLoadModel(
+                modelPath = path,
+                nCtx = nCtx,
+                nThreads = nThreads,
+                useMmap = useMmap,
+                halfKvCache = halfKvCache,
+            )
+        }
+        val rc = result.getOrElse { err ->
+            LoomKleidiaiBridge.recordError("${err::class.simpleName}: ${err.message}")
+            -1
+        }
+        if (rc != 0) {
+            val nativeErr = LoomKleidiaiBridge.lastNativeError().takeIf { it.isNotBlank() }
+            LoomKleidiaiBridge.recordError(nativeErr ?: "nativeLoadModel rc=$rc (mmap=$useMmap)")
+        } else {
+            LoomKleidiaiBridge.clearError()
+        }
+        return rc
+    }
+
+    private suspend fun stageUriToLocalFile(model: ImportedModelEntity): String? {
+        val uri = Uri.parse(model.uriString)
+        onStatusUpdate?.invoke("Staging ${model.displayName} for mmap...")
+        val stagedPath = runCatching {
+            ModelStorageHelper.stageModelToPrivateStorage(
+                context = appContext,
+                uri = uri,
+                fileName = model.displayName,
+                totalBytes = model.fileSizeBytes,
+                onProgress = { pct ->
+                    onStatusUpdate?.invoke("Staging ${model.displayName} (${(pct * 100).toInt()}%)...")
+                },
+            )
+        }.getOrNull() ?: return null
+
+        onLocalPathStaged?.invoke(model.id, stagedPath)
+        onStatusUpdate?.invoke("Loading ${model.displayName} (KleidiAI)...")
+        return stagedPath
     }
 
     private suspend fun resolveGgufReadablePath(model: ImportedModelEntity): String? {
@@ -579,7 +651,7 @@ class LlamaCppEngineAdapter(
                 append(base.trim())
                 append('\n')
             }
-            append("/no_think Respond directly without emitting <think> reasoning tags.")
+            append("/no_think Answer directly and concisely. Never emit <think> tags, step-by-step reasoning chains, or internal monologue.")
         }
     }
 
@@ -645,21 +717,30 @@ class LlamaCppEngineAdapter(
             }.getOrNull()
         }
 
-        if (!templated.isNullOrBlank()) return templated
-
-        // Compact ChatML fallback if GGUF lacks an embedded Jinja chat_template
-        return buildString {
-            if (systemInstruction.isNotBlank()) {
-                append("<|im_start|>system\n").append(systemInstruction).append("<|im_end|>\n")
+        val rawPrompt = if (!templated.isNullOrBlank()) {
+            templated
+        } else {
+            // Compact ChatML fallback if GGUF lacks an embedded Jinja chat_template
+            buildString {
+                if (systemInstruction.isNotBlank()) {
+                    append("<|im_start|>system\n").append(systemInstruction).append("<|im_end|>\n")
+                }
+                turnsToUse.forEach { turn ->
+                    val role = if (turn.role == MessageRole.USER) "user" else "assistant"
+                    append("<|im_start|>").append(role).append("\n")
+                        .append(turn.content).append("<|im_end|>\n")
+                }
+                append("<|im_start|>user\n").append(userPrompt).append("<|im_end|>\n")
+                append("<|im_start|>assistant\n")
             }
-            turnsToUse.forEach { turn ->
-                val role = if (turn.role == MessageRole.USER) "user" else "assistant"
-                append("<|im_start|>").append(role).append("\n")
-                    .append(turn.content).append("<|im_end|>\n")
-            }
-            append("<|im_start|>user\n").append(userPrompt).append("<|im_end|>\n")
-            append("<|im_start|>assistant\n")
         }
+
+        return NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
+            prompt = rawPrompt,
+            modelDisplayName = loadedModelDisplayName,
+            supportsThinkingTemplate = useKleidiaiRuntime && LoomKleidiaiBridge.supportsThinkingTemplate(),
+            enableThinking = enableThinking,
+        )
     }
 
     override suspend fun resetConversationCache() {

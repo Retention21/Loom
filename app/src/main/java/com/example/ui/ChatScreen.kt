@@ -191,6 +191,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         streamingContent = uiState.streamingContent,
                         isGenerating = uiState.isGenerating,
                         enableThinkingMode = tuning.enableThinkingMode,
+                        scrollToBottomNonce = uiState.scrollToBottomNonce,
                         onEditAndRegenerate = { msgId, updatedText ->
                             viewModel.editUserMessageAndRegenerate(msgId, updatedText)
                         },

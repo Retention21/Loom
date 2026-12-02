@@ -68,3 +68,135 @@ object ThoughtParser {
         return parsed.visibleContent
     }
 }
+
+object NonThinkingPromptEnforcer {
+
+    private val THINKING_MODEL_KEYWORDS = listOf(
+        "qwen3",
+        "qwq",
+        "r1",
+        "think",
+        "reason",
+        "lfm",
+        "smollm3",
+        "cogito",
+        "gpt-oss",
+        "deepseek",
+        "qad",
+    )
+
+    fun looksLikeThinkingModel(modelName: String): Boolean {
+        val lower = modelName.lowercase()
+        return THINKING_MODEL_KEYWORDS.any { lower.contains(it) }
+    }
+
+    /**
+     * When Thinking Mode is disabled, ensures the formatted prompt closes any open `<think>`
+     * or `<thought>` tag inserted by the model template, and for reasoning-capable models adds
+     * an empty closed `<think>\n</think>\n` assistant prefill so decoding starts immediately
+     * on the final answer token instead of generating hidden reasoning chains.
+     */
+    fun enforceNoThinkingPrefill(
+        prompt: String,
+        modelDisplayName: String,
+        supportsThinkingTemplate: Boolean,
+        enableThinking: Boolean,
+    ): String {
+        if (enableThinking || prompt.isEmpty()) return prompt
+
+        val trimmedEnd = prompt.trimEnd()
+        if (trimmedEnd.endsWith("<think>", ignoreCase = true)) {
+            return "$trimmedEnd\n</think>\n"
+        }
+        if (trimmedEnd.endsWith("<thought>", ignoreCase = true)) {
+            return "$trimmedEnd\n</thought>\n"
+        }
+        if (trimmedEnd.endsWith("</think>", ignoreCase = true) ||
+            trimmedEnd.endsWith("</thought>", ignoreCase = true)
+        ) {
+            return prompt
+        }
+
+        val shouldInjectEmptyThought = supportsThinkingTemplate || looksLikeThinkingModel(modelDisplayName)
+        if (!shouldInjectEmptyThought) {
+            return prompt
+        }
+
+        val normalized = if (prompt.endsWith("\n")) prompt else "$prompt\n"
+        return "${normalized}<think>\n</think>\n"
+    }
+}
+
+/**
+ * Incremental streaming filter used when Thinking Mode is disabled. Drops `<think>...</think>`
+ * and `<thought>...</thought>` spans as tokens arrive without delaying visible tokens or
+ * trimming inter-token spaces prematurely before pacing.
+ */
+class ThoughtStreamFilter {
+    private val tagBuffer = StringBuilder()
+    private var inThoughtBlock = false
+    private var seenVisible = false
+
+    fun accept(chunk: String): String {
+        if (chunk.isEmpty()) return ""
+        val out = StringBuilder()
+        for (ch in chunk) {
+            if (tagBuffer.isNotEmpty()) {
+                tagBuffer.append(ch)
+                val current = tagBuffer.toString()
+                val lower = current.lowercase()
+                when {
+                    lower == "<think>" || lower == "<thought>" -> {
+                        inThoughtBlock = true
+                        tagBuffer.clear()
+                    }
+                    lower == "</think>" || lower == "</thought>" -> {
+                        inThoughtBlock = false
+                        tagBuffer.clear()
+                    }
+                    TAG_CANDIDATES.any { it.startsWith(lower) } -> {
+                        // Keep buffering partial tag match (max 10 chars)
+                    }
+                    else -> {
+                        if (!inThoughtBlock) {
+                            appendVisible(out, current)
+                        }
+                        tagBuffer.clear()
+                    }
+                }
+            } else if (ch == '<') {
+                tagBuffer.append(ch)
+            } else if (!inThoughtBlock) {
+                if (seenVisible || !ch.isWhitespace()) {
+                    seenVisible = true
+                    out.append(ch)
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    fun flush(): String {
+        if (tagBuffer.isEmpty() || inThoughtBlock) {
+            tagBuffer.clear()
+            return ""
+        }
+        val leftover = tagBuffer.toString()
+        tagBuffer.clear()
+        return if (!seenVisible && leftover.isBlank()) "" else leftover
+    }
+
+    private fun appendVisible(out: StringBuilder, text: String) {
+        for (c in text) {
+            if (seenVisible || !c.isWhitespace()) {
+                seenVisible = true
+                out.append(c)
+            }
+        }
+    }
+
+    private companion object {
+        val TAG_CANDIDATES = listOf("<think>", "</think>", "<thought>", "</thought>")
+    }
+}
+

@@ -1,7 +1,5 @@
 package com.example.llm
 
-import java.util.concurrent.atomic.AtomicBoolean
-
 object LoomKleidiaiBridge {
 
     interface StreamCallback {
@@ -17,19 +15,46 @@ object LoomKleidiaiBridge {
         fun onError(message: String)
     }
 
-    private val loadAttempted = AtomicBoolean(false)
-
     @Volatile
     private var loaded: Boolean = false
 
+    @Volatile
+    var lastDiagnosticError: String? = null
+        private set
+
+    @Synchronized
     fun ensureLoaded(): Boolean {
-        if (loadAttempted.compareAndSet(false, true)) {
-            loaded = runCatching {
-                System.loadLibrary("loom_kleidiai_jni")
-                nativeInitBackend()
-            }.getOrDefault(false)
+        if (loaded) return true
+        val res = runCatching {
+            System.loadLibrary("loom_kleidiai_jni")
+            val ok = nativeInitBackend()
+            if (!ok) {
+                lastDiagnosticError = runCatching { nativeGetLastError() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?: "nativeInitBackend() returned false"
+            } else {
+                lastDiagnosticError = null
+            }
+            ok
+        }
+        loaded = res.getOrDefault(false)
+        if (!loaded && res.isFailure) {
+            lastDiagnosticError = res.exceptionOrNull()?.let { "${it::class.simpleName}: ${it.message}" }
+                ?: "Failed to load libloom_kleidiai_jni.so"
         }
         return loaded
+    }
+
+    fun recordError(message: String?) {
+        val native = if (loaded) runCatching { nativeGetLastError() }.getOrNull()?.takeIf { it.isNotBlank() } else null
+        lastDiagnosticError = listOfNotNull(message?.takeIf { it.isNotBlank() }, native)
+            .distinct()
+            .joinToString(" | ")
+            .takeIf { it.isNotBlank() }
+    }
+
+    fun clearError() {
+        lastDiagnosticError = null
     }
 
     fun isAvailable(): Boolean = ensureLoaded()
@@ -37,14 +62,24 @@ object LoomKleidiaiBridge {
     fun hasKleidiaiKernels(): Boolean =
         ensureLoaded() && runCatching { nativeHasKleidiai() }.getOrDefault(false)
 
+    fun supportsThinkingTemplate(): Boolean =
+        ensureLoaded() && runCatching { nativeSupportsThinkingTemplate() }.getOrDefault(false)
+
     fun systemInfoSummary(): String =
         if (ensureLoaded()) runCatching { nativeGetSystemInfo() }.getOrDefault("") else ""
+
+    fun lastNativeError(): String =
+        if (loaded) runCatching { nativeGetLastError() }.getOrDefault("") else ""
 
     external fun nativeInitBackend(): Boolean
 
     external fun nativeHasKleidiai(): Boolean
 
     external fun nativeGetSystemInfo(): String
+
+    external fun nativeGetLastError(): String
+
+    external fun nativeSupportsThinkingTemplate(): Boolean
 
     external fun nativeLoadModel(
         modelPath: String,

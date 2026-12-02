@@ -887,6 +887,8 @@ private fun TuningTabContent(
                             body = socProfile.detailedInfoText(
                                 kleidiaiEnabled = tuning.enableKleidiai,
                                 nativeKleidiaiVerified = nativeKleidiaiPresent,
+                                runtimeActiveKleidiai = modelState.loadedWithKleidiai,
+                                lastDiagnosticError = LoomKleidiaiBridge.lastDiagnosticError,
                                 adaptive120HzEnabled = tuning.adaptiveHighRefreshRate,
                             ),
                         )
@@ -918,7 +920,7 @@ private fun TuningTabContent(
                     onShowInfo = {
                         infoDialog = TuningInfoDialogData(
                             title = "ARM KleidiAI Micro-Kernels",
-                            body = "Uses Loom's custom NDK build of llama.cpp with ARM KleidiAI (DotProd, i8mm, SVE, SME/SME2 runtime HWCAP dispatch) for faster quantized matmul and weight repacking. Turning this off reverts to standard NEON. Takes effect after reloading the GGUF model.",
+                            body = "Uses Loom's custom NDK build of llama.cpp with ARM KleidiAI (DotProd, i8mm, SVE, SME/SME2 runtime HWCAP dispatch) for faster quantized matmul and weight repacking. Turning this off reverts to standard NEON. Auto-applies on your next message or via the Reload button.",
                         )
                     },
                     modifier = Modifier.testTag("kleidiai_switch"),
@@ -933,7 +935,7 @@ private fun TuningTabContent(
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reload GGUF Model to Apply")
+                        Text("Reload Now (Auto-Reloads on Send)")
                     }
                 }
 

@@ -29,6 +29,9 @@ constexpr int BATCH_SIZE = 512;
 constexpr int OVERFLOW_HEADROOM = 8;
 
 std::mutex g_mutex;
+std::mutex g_error_mutex;
+std::string g_last_error;
+
 llama_model * g_model = nullptr;
 llama_context * g_context = nullptr;
 common_batch g_batch;
@@ -40,12 +43,33 @@ llama_pos g_cur_pos = 0;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<bool> g_backend_initialized{false};
 
+void set_last_error(const std::string & msg) {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    g_last_error = msg;
+}
+
+void clear_last_error() {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    g_last_error.clear();
+}
+
 void kleidiai_log_callback(enum ggml_log_level level, const char * text, void * /*user*/) {
     if (!text) return;
     int prio = ANDROID_LOG_INFO;
-    if (level == GGML_LOG_LEVEL_ERROR) prio = ANDROID_LOG_ERROR;
-    else if (level == GGML_LOG_LEVEL_WARN) prio = ANDROID_LOG_WARN;
-    else if (level == GGML_LOG_LEVEL_DEBUG) return;
+    if (level == GGML_LOG_LEVEL_ERROR) {
+        prio = ANDROID_LOG_ERROR;
+        std::string cleaned(text);
+        while (!cleaned.empty() && (cleaned.back() == '\n' || cleaned.back() == '\r')) {
+            cleaned.pop_back();
+        }
+        if (!cleaned.empty()) {
+            set_last_error(cleaned);
+        }
+    } else if (level == GGML_LOG_LEVEL_WARN) {
+        prio = ANDROID_LOG_WARN;
+    } else if (level == GGML_LOG_LEVEL_DEBUG) {
+        return;
+    }
     __android_log_write(prio, LOG_TAG, text);
 }
 
@@ -127,13 +151,23 @@ extern "C" {
 JNIEXPORT jboolean JNICALL
 Java_com_example_llm_LoomKleidiaiBridge_nativeInitBackend(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_backend_initialized.exchange(true)) {
-        llama_log_set(kleidiai_log_callback, nullptr);
-        ggml_backend_load_all();
-        llama_backend_init();
-        LOGI("KleidiAI native backend initialized. System info: %s", llama_print_system_info());
+    try {
+        clear_last_error();
+        if (!g_backend_initialized.exchange(true)) {
+            llama_log_set(kleidiai_log_callback, nullptr);
+            ggml_backend_load_all();
+            llama_backend_init();
+            LOGI("KleidiAI native backend initialized. System info: %s", llama_print_system_info());
+        }
+        return JNI_TRUE;
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        LOGE("nativeInitBackend failed: %s", e.what());
+        return JNI_FALSE;
+    } catch (...) {
+        set_last_error("Unknown nativeInitBackend error");
+        return JNI_FALSE;
     }
-    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -143,8 +177,7 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeHasKleidiai(JNIEnv *, jobject) {
     if (info != nullptr && std::strstr(info, "KLEIDIAI") != nullptr) {
         return JNI_TRUE;
     }
-    // Compiled with KleidiAI kernels (runtime AT_HWCAP check handles dotprod/i8mm/sve/sme dispatch)
-    return JNI_TRUE;
+    return JNI_FALSE;
 #else
     return JNI_FALSE;
 #endif
@@ -154,6 +187,27 @@ JNIEXPORT jstring JNICALL
 Java_com_example_llm_LoomKleidiaiBridge_nativeGetSystemInfo(JNIEnv * env, jobject) {
     const char * info = llama_print_system_info();
     return env->NewStringUTF(info ? info : "");
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGetLastError(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(g_error_mutex);
+    return env->NewStringUTF(g_last_error.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeSupportsThinkingTemplate(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_chat_templates) {
+        return JNI_FALSE;
+    }
+    try {
+        if (common_chat_templates_support_enable_thinking(g_chat_templates.get())) {
+            return JNI_TRUE;
+        }
+    } catch (...) {
+    }
+    return JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
@@ -167,60 +221,88 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModel(
     jboolean half_kv_cache
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_backend_initialized.exchange(true)) {
-        llama_log_set(kleidiai_log_callback, nullptr);
-        ggml_backend_load_all();
-        llama_backend_init();
-    }
-    release_locked();
-
-    const char * path = env->GetStringUTFChars(j_path, nullptr);
-    if (!path) return 1;
-    std::string model_path(path);
-    env->ReleaseStringUTFChars(j_path, path);
-
-    llama_model_params mparams = llama_model_default_params();
-    mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
-    mparams.use_extra_bufts = true;
-    mparams.n_gpu_layers = 0;
-
-    g_model = llama_model_load_from_file(model_path.c_str(), mparams);
-    if (!g_model) {
-        LOGE("llama_model_load_from_file failed for %s", model_path.c_str());
-        return 2;
-    }
-
-    const int safe_ctx = std::max(256, static_cast<int>(n_ctx));
-    const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
-
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = safe_ctx;
-    cparams.n_batch = std::min(BATCH_SIZE, safe_ctx);
-    cparams.n_ubatch = std::min(BATCH_SIZE, safe_ctx);
-    cparams.n_threads = safe_threads;
-    cparams.n_threads_batch = safe_threads;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
-    if (half_kv_cache == JNI_TRUE) {
-        cparams.type_k = GGML_TYPE_Q8_0;
-        cparams.type_v = GGML_TYPE_Q8_0;
-    }
-
-    g_context = llama_init_from_model(g_model, cparams);
-    if (!g_context) {
-        LOGE("llama_init_from_model failed (n_ctx=%d)", safe_ctx);
+    try {
+        clear_last_error();
+        if (!g_backend_initialized.exchange(true)) {
+            llama_log_set(kleidiai_log_callback, nullptr);
+            ggml_backend_load_all();
+            llama_backend_init();
+        }
         release_locked();
-        return 3;
+
+        const char * path = env->GetStringUTFChars(j_path, nullptr);
+        if (!path) {
+            set_last_error("Invalid null model path");
+            return 1;
+        }
+        std::string model_path(path);
+        env->ReleaseStringUTFChars(j_path, path);
+
+        llama_model_params mparams = llama_model_default_params();
+        mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
+        mparams.use_extra_bufts = true;
+        mparams.n_gpu_layers = 0;
+
+        g_model = llama_model_load_from_file(model_path.c_str(), mparams);
+        if (!g_model) {
+            LOGE("llama_model_load_from_file failed for %s", model_path.c_str());
+            if (g_last_error.empty()) {
+                set_last_error("llama_model_load_from_file returned null for " + model_path);
+            }
+            return 2;
+        }
+
+        const int safe_ctx = std::max(256, static_cast<int>(n_ctx));
+        const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = safe_ctx;
+        cparams.n_batch = std::min(BATCH_SIZE, safe_ctx);
+        cparams.n_ubatch = std::min(BATCH_SIZE, safe_ctx);
+        cparams.n_threads = safe_threads;
+        cparams.n_threads_batch = safe_threads;
+        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+        if (half_kv_cache == JNI_TRUE) {
+            cparams.type_k = GGML_TYPE_Q8_0;
+            cparams.type_v = GGML_TYPE_Q8_0;
+        }
+
+        g_context = llama_init_from_model(g_model, cparams);
+        if (!g_context) {
+            LOGE("llama_init_from_model failed (n_ctx=%d)", safe_ctx);
+            if (g_last_error.empty()) {
+                set_last_error("llama_init_from_model returned null (reduce context length or disable Half KV Cache)");
+            }
+            release_locked();
+            return 3;
+        }
+
+        g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
+        g_cur_pos = 0;
+        g_batch = common_batch(g_context);
+        try {
+            g_chat_templates = common_chat_templates_init(g_model, "");
+        } catch (const std::exception & e) {
+            LOGW("common_chat_templates_init fallback: %s", e.what());
+            g_chat_templates.reset();
+        } catch (...) {
+            g_chat_templates.reset();
+        }
+        g_cancel_requested.store(false, std::memory_order_release);
+
+        LOGI("Loaded model cleanly: n_ctx=%d threads=%d q8_kv=%d",
+             g_n_ctx, safe_threads, half_kv_cache == JNI_TRUE ? 1 : 0);
+        return 0;
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        LOGE("nativeLoadModel exception: %s", e.what());
+        release_locked();
+        return -2;
+    } catch (...) {
+        set_last_error("Unknown C++ exception during nativeLoadModel");
+        release_locked();
+        return -2;
     }
-
-    g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
-    g_cur_pos = 0;
-    g_batch = common_batch(g_context);
-    g_chat_templates = common_chat_templates_init(g_model, "");
-    g_cancel_requested.store(false, std::memory_order_release);
-
-    LOGI("Loaded model cleanly: n_ctx=%d threads=%d q8_kv=%d",
-         g_n_ctx, safe_threads, half_kv_cache == JNI_TRUE ? 1 : 0);
-    return 0;
 }
 
 JNIEXPORT jstring JNICALL
@@ -269,7 +351,6 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeFormatChatPrompt(
         auto params = common_chat_templates_apply(g_chat_templates.get(), inputs);
         return env->NewStringUTF(params.prompt.str().c_str());
     } catch (...) {
-        // Fallback cleanly to non-Jinja template if embedded Jinja raises an exception
         try {
             inputs.use_jinja = false;
             auto params = common_chat_templates_apply(g_chat_templates.get(), inputs);
@@ -327,133 +408,141 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
         }
     };
 
-    const char * prompt_cstr = env->GetStringUTFChars(j_prompt, nullptr);
-    std::string prompt(prompt_cstr ? prompt_cstr : "");
-    if (prompt_cstr) env->ReleaseStringUTFChars(j_prompt, prompt_cstr);
+    try {
+        const char * prompt_cstr = env->GetStringUTFChars(j_prompt, nullptr);
+        std::string prompt(prompt_cstr ? prompt_cstr : "");
+        if (prompt_cstr) env->ReleaseStringUTFChars(j_prompt, prompt_cstr);
 
-    g_cancel_requested.store(false, std::memory_order_release);
-    const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
-    llama_set_n_threads(g_context, safe_threads, safe_threads);
+        g_cancel_requested.store(false, std::memory_order_release);
+        const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+        llama_set_n_threads(g_context, safe_threads, safe_threads);
 
-    if (reset_kv == JNI_TRUE) {
-        llama_memory_clear(llama_get_memory(g_context), false);
-        g_cur_pos = 0;
-    }
-
-    auto tokens = common_tokenize(
-        g_context,
-        prompt,
-        /* add_special = */ (reset_kv == JNI_TRUE),
-        /* parse_special = */ true
-    );
-    if (tokens.empty()) {
-        emit_error("Prompt tokenized to 0 tokens.");
-        return;
-    }
-
-    const int max_prompt_tokens = std::max(64, g_n_ctx - OVERFLOW_HEADROOM - 16);
-    if (static_cast<int>(tokens.size()) > max_prompt_tokens) {
-        tokens.erase(tokens.begin(), tokens.begin() + (tokens.size() - max_prompt_tokens));
-    }
-
-    const auto t_start = std::chrono::steady_clock::now();
-    const int decode_rc = decode_tokens_in_batches(tokens, /*want_last_logit=*/true);
-    if (decode_rc == -2) {
-        if (on_complete) env->CallVoidMethod(j_callback, on_complete);
-        return;
-    }
-    if (decode_rc != 0) {
-        emit_error("Failed during prompt evaluation (llama_process).");
-        return;
-    }
-    const auto t_prefill_end = std::chrono::steady_clock::now();
-
-    if (g_sampler) {
-        common_sampler_free(g_sampler);
-        g_sampler = nullptr;
-    }
-    common_params_sampling sparams;
-    sparams.temp = std::max(0.0f, static_cast<float>(temperature));
-    sparams.top_k = std::max(1, static_cast<int>(top_k));
-    sparams.top_p = std::max(0.05f, std::min(1.0f, static_cast<float>(top_p)));
-    sparams.penalty_repeat = std::max(1.0f, static_cast<float>(repeat_penalty));
-    sparams.penalty_last_n = 64;
-    g_sampler = common_sampler_init(g_model, sparams);
-    if (!g_sampler) {
-        emit_error("Failed to initialize KleidiAI sampler.");
-        return;
-    }
-
-    const auto * vocab = llama_model_get_vocab(g_model);
-    const int safe_max_tokens = std::max(32, static_cast<int>(max_tokens));
-    std::string pending_utf8;
-    int generated_tokens = 0;
-    bool recorded_first_token = false;
-    auto t_first_token = t_prefill_end;
-
-    for (int step = 0; step < safe_max_tokens; ++step) {
-        if (g_cancel_requested.load(std::memory_order_acquire)) {
-            break;
-        }
-        if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
-            shift_context_sliding();
+        if (reset_kv == JNI_TRUE) {
+            llama_memory_clear(llama_get_memory(g_context), false);
+            g_cur_pos = 0;
         }
 
-        const llama_token tok = common_sampler_sample(g_sampler, g_context, -1);
-        common_sampler_accept(g_sampler, tok, true);
-
-        if (llama_vocab_is_eog(vocab, tok)) {
-            break;
-        }
-
-        const std::string piece = common_token_to_piece(g_context, tok);
-        pending_utf8 += piece;
-        generated_tokens += 1;
-        if (!recorded_first_token) {
-            t_first_token = std::chrono::steady_clock::now();
-            recorded_first_token = true;
-        }
-
-        if (is_valid_utf8(pending_utf8.c_str()) && !pending_utf8.empty()) {
-            jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
-            if (jchunk && on_delta) {
-                env->CallVoidMethod(j_callback, on_delta, jchunk);
-            }
-            if (jchunk) env->DeleteLocalRef(jchunk);
-            pending_utf8.clear();
-        }
-
-        g_batch.clear();
-        g_batch.add(tok, g_cur_pos, 0, true);
-        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
-            emit_error("Decode failed during token generation.");
+        auto tokens = common_tokenize(
+            g_context,
+            prompt,
+            /* add_special = */ (reset_kv == JNI_TRUE),
+            /* parse_special = */ true
+        );
+        if (tokens.empty()) {
+            emit_error("Prompt tokenized to 0 tokens.");
             return;
         }
-        g_cur_pos += 1;
-    }
 
-    const auto t_end = std::chrono::steady_clock::now();
-    const long long ttft_ms = std::max(1LL, std::chrono::duration_cast<std::chrono::milliseconds>(t_first_token - t_start).count());
-    const double prefill_sec = std::max(0.001, std::chrono::duration<double>(t_prefill_end - t_start).count());
-    const double prefill_tps = static_cast<double>(tokens.size()) / prefill_sec;
-    const double decode_sec = std::max(0.001, std::chrono::duration<double>(t_end - t_first_token).count());
-    const double decode_tps = (generated_tokens > 1)
-        ? static_cast<double>(generated_tokens - 1) / decode_sec
-        : 0.0;
+        const int max_prompt_tokens = std::max(64, g_n_ctx - OVERFLOW_HEADROOM - 16);
+        if (static_cast<int>(tokens.size()) > max_prompt_tokens) {
+            tokens.erase(tokens.begin(), tokens.begin() + (tokens.size() - max_prompt_tokens));
+        }
 
-    if (on_benchmark) {
-        env->CallVoidMethod(
-            j_callback,
-            on_benchmark,
-            static_cast<jlong>(ttft_ms),
-            static_cast<jint>(generated_tokens),
-            static_cast<jdouble>(decode_tps),
-            static_cast<jint>(tokens.size()),
-            static_cast<jdouble>(prefill_tps)
-        );
-    }
-    if (on_complete) {
-        env->CallVoidMethod(j_callback, on_complete);
+        const auto t_start = std::chrono::steady_clock::now();
+        const int decode_rc = decode_tokens_in_batches(tokens, /*want_last_logit=*/true);
+        if (decode_rc == -2) {
+            if (on_complete) env->CallVoidMethod(j_callback, on_complete);
+            return;
+        }
+        if (decode_rc != 0) {
+            emit_error("Failed during prompt evaluation (llama_process).");
+            return;
+        }
+        const auto t_prefill_end = std::chrono::steady_clock::now();
+
+        if (g_sampler) {
+            common_sampler_free(g_sampler);
+            g_sampler = nullptr;
+        }
+        common_params_sampling sparams;
+        sparams.temp = std::max(0.0f, static_cast<float>(temperature));
+        sparams.top_k = std::max(1, static_cast<int>(top_k));
+        sparams.top_p = std::max(0.05f, std::min(1.0f, static_cast<float>(top_p)));
+        sparams.penalty_repeat = std::max(1.0f, static_cast<float>(repeat_penalty));
+        sparams.penalty_last_n = 64;
+        g_sampler = common_sampler_init(g_model, sparams);
+        if (!g_sampler) {
+            emit_error("Failed to initialize KleidiAI sampler.");
+            return;
+        }
+
+        const auto * vocab = llama_model_get_vocab(g_model);
+        const int safe_max_tokens = std::max(32, static_cast<int>(max_tokens));
+        std::string pending_utf8;
+        int generated_tokens = 0;
+        bool recorded_first_token = false;
+        auto t_first_token = t_prefill_end;
+
+        for (int step = 0; step < safe_max_tokens; ++step) {
+            if (g_cancel_requested.load(std::memory_order_acquire)) {
+                break;
+            }
+            if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
+                shift_context_sliding();
+            }
+
+            const llama_token tok = common_sampler_sample(g_sampler, g_context, -1);
+            common_sampler_accept(g_sampler, tok, true);
+
+            if (llama_vocab_is_eog(vocab, tok)) {
+                break;
+            }
+
+            const std::string piece = common_token_to_piece(g_context, tok);
+            pending_utf8 += piece;
+            generated_tokens += 1;
+            if (!recorded_first_token) {
+                t_first_token = std::chrono::steady_clock::now();
+                recorded_first_token = true;
+            }
+
+            if (is_valid_utf8(pending_utf8.c_str()) && !pending_utf8.empty()) {
+                jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
+                if (jchunk && on_delta) {
+                    env->CallVoidMethod(j_callback, on_delta, jchunk);
+                }
+                if (jchunk) env->DeleteLocalRef(jchunk);
+                pending_utf8.clear();
+            }
+
+            g_batch.clear();
+            g_batch.add(tok, g_cur_pos, 0, true);
+            if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+                emit_error("Decode failed during token generation.");
+                return;
+            }
+            g_cur_pos += 1;
+        }
+
+        const auto t_end = std::chrono::steady_clock::now();
+        const long long ttft_ms = std::max(1LL, std::chrono::duration_cast<std::chrono::milliseconds>(t_first_token - t_start).count());
+        const double prefill_sec = std::max(0.001, std::chrono::duration<double>(t_prefill_end - t_start).count());
+        const double prefill_tps = static_cast<double>(tokens.size()) / prefill_sec;
+        const double decode_sec = std::max(0.001, std::chrono::duration<double>(t_end - t_first_token).count());
+        const double decode_tps = (generated_tokens > 1)
+            ? static_cast<double>(generated_tokens - 1) / decode_sec
+            : 0.0;
+
+        if (on_benchmark) {
+            env->CallVoidMethod(
+                j_callback,
+                on_benchmark,
+                static_cast<jlong>(ttft_ms),
+                static_cast<jint>(generated_tokens),
+                static_cast<jdouble>(decode_tps),
+                static_cast<jint>(tokens.size()),
+                static_cast<jdouble>(prefill_tps)
+            );
+        }
+        if (on_complete) {
+            env->CallVoidMethod(j_callback, on_complete);
+        }
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        emit_error(e.what());
+    } catch (...) {
+        set_last_error("Unknown native generation exception");
+        emit_error("Unknown native generation exception.");
     }
 }
 

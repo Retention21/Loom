@@ -56,6 +56,8 @@ data class SocCapabilityProfile(
     fun detailedInfoText(
         kleidiaiEnabled: Boolean,
         nativeKleidiaiVerified: Boolean,
+        runtimeActiveKleidiai: Boolean?,
+        lastDiagnosticError: String?,
         adaptive120HzEnabled: Boolean,
     ): String = buildString {
         appendLine("SoC: $socLabel ($archAbi)")
@@ -71,12 +73,17 @@ data class SocCapabilityProfile(
         appendLine()
         appendLine("Active Optimizations:")
         appendLine(
-            "• GGUF (llama.cpp): " + if (kleidiaiEnabled && nativeKleidiaiVerified) {
-                "Custom NDK KleidiAI build active (runtime HWCAP dispatch + weight repacking)"
-            } else if (kleidiaiEnabled) {
-                "KleidiAI toggled ON (x86_64/non-ARM uses standard ggml fallback)"
-            } else {
-                "Standard baseline NEON build selected"
+            "• GGUF (llama.cpp): " + when {
+                runtimeActiveKleidiai == true && nativeKleidiaiVerified ->
+                    "Custom NDK KleidiAI ACTIVE (runtime HWCAP dispatch + weight repacking)"
+                runtimeActiveKleidiai == false && kleidiaiEnabled ->
+                    "Fell back to NEON" + (lastDiagnosticError?.let { " ($it)" } ?: " (reload or check diagnostic)")
+                kleidiaiEnabled && nativeKleidiaiVerified ->
+                    "Custom NDK KleidiAI ready (applies on GGUF model load)"
+                kleidiaiEnabled ->
+                    "KleidiAI unavailable: ${lastDiagnosticError ?: "Non-ARM64 ABI or backend uninitialized"}"
+                else ->
+                    "Standard baseline NEON selected"
             }
         )
         appendLine("• LiteRT-LM CPU: YNNPACK fast kernels + Auto thread affinity")

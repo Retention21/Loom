@@ -295,4 +295,98 @@ class ExampleUnitTest {
         assertTrue(pieces.size >= 4)
         assertEquals(listOf("Hi "), com.example.llm.StreamPacerHelper.splitForSmoothPacing("Hi "))
     }
+
+    @Test
+    fun nonThinkingPromptEnforcer_closesDanglingThinkOrInjectsEmptyThinkBlock() {
+        val dangling = "<|im_start|>assistant\n<think>\n"
+        assertEquals(
+            "<|im_start|>assistant\n<think>\n</think>\n",
+            com.example.llm.NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
+                prompt = dangling,
+                modelDisplayName = "Qwen3-1.7B.gguf",
+                supportsThinkingTemplate = true,
+                enableThinking = false,
+            ),
+        )
+
+        val lfmOpen = "<|im_start|>assistant\n"
+        assertEquals(
+            "<|im_start|>assistant\n<think>\n</think>\n",
+            com.example.llm.NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
+                prompt = lfmOpen,
+                modelDisplayName = "LFM3-1.7B-QAD-Q4_K_M.gguf",
+                supportsThinkingTemplate = false,
+                enableThinking = false,
+            ),
+        )
+
+        // When Thinking Mode is enabled, prompt remains untouched
+        assertEquals(
+            dangling,
+            com.example.llm.NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
+                prompt = dangling,
+                modelDisplayName = "LFM3-1.7B-QAD-Q4_K_M.gguf",
+                supportsThinkingTemplate = true,
+                enableThinking = true,
+            ),
+        )
+    }
+
+    @Test
+    fun thoughtStreamFilter_dropsHiddenThinkChunksWithoutBufferingVisibleReply() {
+        val filter = com.example.llm.ThoughtStreamFilter()
+        val chunks = listOf("<thi", "nk>internal", " chain</th", "ink>\n\n2 * 7 ", "= 14.")
+        val visible = buildString {
+            chunks.forEach { append(filter.accept(it)) }
+            append(filter.flush())
+        }
+        assertEquals("2 * 7 = 14.", visible)
+    }
+
+    @Test
+    fun inferenceCoordinator_detectsKleidiaiReloadMismatchOnlyForGguf() {
+        val gguf = com.example.data.local.ImportedModelEntity(
+            id = 1L,
+            displayName = "LFM3.gguf",
+            uriString = "content://test/lfm3",
+            localPath = null,
+            format = com.example.data.model.ModelFormat.GGUF,
+            role = com.example.data.model.ModelRole.CHAT,
+            fileSizeBytes = 1000L,
+            preferredEngine = com.example.data.model.InferenceEngineType.LLAMA_CPP,
+            preferredBackend = com.example.data.model.HardwareBackend.CPU,
+            isActiveForRole = true,
+        )
+        assertTrue(
+            com.example.llm.InferenceCoordinator.requiresKleidiaiReload(
+                loadedModel = gguf,
+                loadedWithKleidiai = false,
+                tuningEnableKleidiai = true,
+            )
+        )
+        assertFalse(
+            com.example.llm.InferenceCoordinator.requiresKleidiaiReload(
+                loadedModel = gguf,
+                loadedWithKleidiai = true,
+                tuningEnableKleidiai = true,
+            )
+        )
+    }
+
+    @Test
+    fun streamPacerHelper_emitsFirstTokenImmediatelyWithoutPrebuffering() = kotlinx.coroutines.test.runTest {
+        val upstream = kotlinx.coroutines.flow.flow {
+            emit("First")
+            kotlinx.coroutines.delay(50)
+            emit(" second")
+        }
+        val collected = mutableListOf<String>()
+        com.example.llm.StreamPacerHelper.pace(
+            upstream = upstream,
+            enabled = true,
+            paceTokensPerSec = 5f,
+            isUnthrottled = false,
+        ).collect { collected.add(it) }
+        assertEquals("First second", collected.joinToString(""))
+    }
 }

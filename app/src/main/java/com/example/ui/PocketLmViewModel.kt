@@ -60,6 +60,7 @@ data class ChatUiState(
     val isUpdatingLorebook: Boolean = false,
     val activeLoreMatchCount: Int = 0,
     val shaderCacheSizeBytes: Long = 0L,
+    val scrollToBottomNonce: Int = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -331,6 +332,8 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        _uiState.update { it.copy(scrollToBottomNonce = it.scrollToBottomNonce + 1) }
+
         generationJob = viewModelScope.launch {
             val tuning = tuningConfig.value
             val convId = _uiState.value.activeConversationId ?: repository.createConversation(
@@ -371,6 +374,8 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         val newText = rawNewContent.trim()
         if (newText.isEmpty() || _uiState.value.isGenerating) return
         val convId = _uiState.value.activeConversationId ?: return
+
+        _uiState.update { it.copy(scrollToBottomNonce = it.scrollToBottomNonce + 1) }
 
         generationJob = viewModelScope.launch {
             val tuning = tuningConfig.value
@@ -435,6 +440,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         }
 
         val replyBuffer = StringBuilder()
+        val visibleStreamingBuffer = StringBuilder()
         var errorMsg: String? = null
         try {
             val rawStream = coordinator.streamChatReply(
@@ -445,20 +451,31 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 conversationId = convId,
                 loreContext = matchedLore,
             )
+            val filter = if (tuning.enableThinkingMode) null else com.example.llm.ThoughtStreamFilter()
+            val streamForPacer = kotlinx.coroutines.flow.flow {
+                rawStream.collect { rawChunk ->
+                    replyBuffer.append(rawChunk)
+                    if (filter == null) {
+                        if (rawChunk.isNotEmpty()) emit(rawChunk)
+                    } else {
+                        val visiblePiece = filter.accept(rawChunk)
+                        if (visiblePiece.isNotEmpty()) emit(visiblePiece)
+                    }
+                }
+                if (filter != null) {
+                    val tail = filter.flush()
+                    if (tail.isNotEmpty()) emit(tail)
+                }
+            }
             val pacedStream = StreamPacerHelper.pace(
-                upstream = rawStream,
+                upstream = streamForPacer,
                 enabled = tuning.enableBufferedStreaming,
                 paceTokensPerSec = tuning.streamingPaceTokensPerSec,
                 isUnthrottled = tuning.isStreamingPaceUnthrottled,
             )
-            pacedStream.collect { chunk ->
-                replyBuffer.append(chunk)
-                val visibleNow = if (tuning.enableThinkingMode) {
-                    replyBuffer.toString()
-                } else {
-                    ThoughtParser.stripThinkingTags(replyBuffer.toString())
-                }
-                _uiState.update { it.copy(streamingContent = visibleNow) }
+            pacedStream.collect { visibleChunk ->
+                visibleStreamingBuffer.append(visibleChunk)
+                _uiState.update { it.copy(streamingContent = visibleStreamingBuffer.toString()) }
             }
         } catch (_: CancellationException) {
             // Cleanly stop & persist whatever partial output arrived
@@ -617,7 +634,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 modelState.value.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP
             ) {
                 _snackbarEvents.tryEmit(
-                    "Reload the active GGUF model to apply the KleidiAI switch."
+                    "KleidiAI change will auto-reload the GGUF model on your next message."
                 )
             }
         }

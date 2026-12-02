@@ -154,12 +154,18 @@ class InferenceCoordinator(
 
     suspend fun ensureChatModelLoaded(tuning: InferenceTuningConfig): EngineLoadResult {
         val current = _modelState.value.loadedModel
-        if (current != null && current.role == ModelRole.CHAT && activeAdapter != null) {
+        val kleidiaiMismatch = requiresKleidiaiReload(
+            loadedModel = current,
+            loadedWithKleidiai = _modelState.value.loadedWithKleidiai,
+            tuningEnableKleidiai = tuning.enableKleidiai,
+        )
+        if (current != null && current.role == ModelRole.CHAT && activeAdapter != null && !kleidiaiMismatch) {
             return EngineLoadResult.Success(
                 actualBackend = _modelState.value.activeBackend ?: current.preferredBackend,
             )
         }
-        val activeChat = repository.getActiveModelForRole(ModelRole.CHAT)
+        val activeChat = current?.takeIf { it.role == ModelRole.CHAT }
+            ?: repository.getActiveModelForRole(ModelRole.CHAT)
             ?: return EngineLoadResult.Failure("No Chat Model selected. Tap Select Model to load one.")
         return loadModel(activeChat, tuning.chatContextLength, tuning)
     }
@@ -239,6 +245,17 @@ class InferenceCoordinator(
     }
 
     companion object {
+        internal fun requiresKleidiaiReload(
+            loadedModel: ImportedModelEntity?,
+            loadedWithKleidiai: Boolean?,
+            tuningEnableKleidiai: Boolean,
+        ): Boolean {
+            return loadedModel != null &&
+                loadedModel.preferredEngine == InferenceEngineType.LLAMA_CPP &&
+                loadedWithKleidiai != null &&
+                loadedWithKleidiai != tuningEnableKleidiai
+        }
+
         internal fun computePureDecodeTps(
             chunkCount: Int,
             firstTokenEpochMs: Long,

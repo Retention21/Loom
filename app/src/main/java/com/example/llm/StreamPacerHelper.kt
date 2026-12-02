@@ -1,6 +1,7 @@
 package com.example.llm
 
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -39,9 +40,10 @@ object StreamPacerHelper {
     }
 
     /**
-     * Buffers incoming upstream chunks into an unbounded FIFO channel so native decoding
-     * never blocks, pacing emissions at [paceTokensPerSec] only while backlog remains in
-     * the buffer. Once the buffer empties, passes live chunks immediately at native tok/s.
+     * Token-clock FIFO pacer that emits the very first token immediately (zero initial
+     * pre-buffering delay) and only sleeps the remaining target interval when buffered tokens
+     * arrive faster than [paceTokensPerSec]. Whenever live inference speed is slower than
+     * or equal to the selected pace, the queue drains immediately at live tok/s.
      */
     fun pace(
         upstream: Flow<String>,
@@ -55,8 +57,8 @@ object StreamPacerHelper {
 
         return flow {
             val bufferChannel = Channel<String>(Channel.UNLIMITED)
-            val delayMs = computeDelayMs(paceTokensPerSec)
-            kotlinx.coroutines.coroutineScope {
+            val intervalMs = computeDelayMs(paceTokensPerSec)
+            coroutineScope {
                 val producer = launch {
                     try {
                         upstream.collect { chunk ->
@@ -70,36 +72,35 @@ object StreamPacerHelper {
                 }
 
                 val localQueue = ArrayDeque<String>()
+                var lastEmitMs = 0L
 
-                fun refillFromChannelNonBlocking(): Boolean {
-                    var pulled = false
+                fun refillFromChannelNonBlocking() {
                     while (true) {
                         val next = bufferChannel.tryReceive().getOrNull() ?: break
                         localQueue.addAll(splitForSmoothPacing(next))
-                        pulled = true
                     }
-                    return pulled
                 }
 
                 try {
                     while (true) {
+                        refillFromChannelNonBlocking()
                         if (localQueue.isEmpty()) {
-                            refillFromChannelNonBlocking()
-                            if (localQueue.isEmpty()) {
-                                val nextResult = bufferChannel.receiveCatching()
-                                val next = nextResult.getOrNull() ?: break
-                                localQueue.addAll(splitForSmoothPacing(next))
-                            }
+                            val next = bufferChannel.receiveCatching().getOrNull() ?: break
+                            localQueue.addAll(splitForSmoothPacing(next))
                         }
 
                         while (localQueue.isNotEmpty()) {
+                            if (lastEmitMs != 0L) {
+                                val elapsed = System.currentTimeMillis() - lastEmitMs
+                                val waitMs = intervalMs - elapsed
+                                if (waitMs > 0L) {
+                                    delay(waitMs)
+                                }
+                            }
                             val unit = localQueue.removeFirst()
                             emit(unit)
-                            // Drain any freshly arrived upstream chunks before deciding if buffer is empty
+                            lastEmitMs = System.currentTimeMillis()
                             refillFromChannelNonBlocking()
-                            if (localQueue.isNotEmpty()) {
-                                delay(delayMs)
-                            }
                         }
                     }
                 } finally {
