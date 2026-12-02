@@ -1,8 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,47 +31,63 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ChatMessageEntity
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
 import com.example.llm.ActiveModelState
+import com.example.llm.ThoughtParser
 import com.example.ui.theme.MonoCodeStyle
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -257,8 +275,9 @@ fun TelemetryStrip(
                     )
                 }
                 modelState.activeBackend?.let { backend ->
+                    val detail = modelState.runtimeDetail?.let { " ($it)" }.orEmpty()
                     Text(
-                        text = "· ${modelState.activeEngineType?.displayName ?: ""} ${backend.name}",
+                        text = "· ${modelState.activeEngineType?.displayName ?: ""}$detail ${backend.name}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
                     )
@@ -300,14 +319,37 @@ fun ChatMessageList(
     messages: List<ChatMessageEntity>,
     streamingContent: String,
     isGenerating: Boolean,
+    enableThinkingMode: Boolean,
+    onEditAndRegenerate: (Long, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
 
-    LaunchedEffect(messages.size, streamingContent.length) {
-        val total = messages.size + if (streamingContent.isNotEmpty() || isGenerating) 1 else 0
-        if (total > 0) {
-            listState.scrollToItem(total - 1)
+    val totalCount by remember(messages.size, streamingContent.isNotEmpty(), isGenerating) {
+        derivedStateOf {
+            messages.size + if (streamingContent.isNotEmpty() || isGenerating) 1 else 0
+        }
+    }
+
+    val isAnchoredNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount <= 1 || lastVisible >= info.totalItemsCount - 2
+        }
+    }
+
+    LaunchedEffect(messages.size, isGenerating) {
+        if (totalCount > 0 && (isAnchoredNearBottom || !isGenerating)) {
+            listState.scrollToItem(totalCount - 1)
+        }
+    }
+
+    LaunchedEffect(streamingContent) {
+        if (isGenerating && totalCount > 0 && isAnchoredNearBottom) {
+            delay(48)
+            listState.scrollToItem(totalCount - 1)
         }
     }
 
@@ -318,29 +360,67 @@ fun ChatMessageList(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier.fillMaxSize(),
     ) {
-        items(messages, key = { it.id }) { msg ->
+        items(
+            items = messages,
+            key = { it.id },
+            contentType = { it.role },
+        ) { msg ->
             MessageItemRow(
                 role = msg.role,
                 content = msg.content,
                 tokensPerSecond = msg.tokensPerSecond,
                 timeToFirstTokenMs = msg.timeToFirstTokenMs,
                 engineLabel = msg.engineLabel,
+                enableThinkingMode = enableThinkingMode,
+                isGenerating = isGenerating,
+                onRequestEdit = if (msg.role == MessageRole.USER) {
+                    { editingMessage = msg }
+                } else {
+                    null
+                },
             )
         }
         if (isGenerating || streamingContent.isNotEmpty()) {
-            item(key = "streaming_active") {
-                MessageItemRow(
-                    role = MessageRole.ASSISTANT,
-                    content = streamingContent.ifEmpty { "..." },
-                    tokensPerSecond = null,
-                    timeToFirstTokenMs = null,
-                    engineLabel = if (streamingContent.isEmpty()) "Prefilling prompt..." else "Streaming",
+            item(key = "streaming_active", contentType = { "streaming_tail" }) {
+                StreamingAssistantRow(
+                    streamingContent = streamingContent,
+                    enableThinkingMode = enableThinkingMode,
                 )
             }
         }
     }
+
+    editingMessage?.let { target ->
+        EditUserMessageDialog(
+            initialText = target.content,
+            onDismiss = { editingMessage = null },
+            onConfirm = { updatedText ->
+                editingMessage = null
+                onEditAndRegenerate(target.id, updatedText)
+            },
+        )
+    }
 }
 
+@Composable
+private fun StreamingAssistantRow(
+    streamingContent: String,
+    enableThinkingMode: Boolean,
+) {
+    MessageItemRow(
+        role = MessageRole.ASSISTANT,
+        content = streamingContent.ifEmpty { "..." },
+        tokensPerSecond = null,
+        timeToFirstTokenMs = null,
+        engineLabel = if (streamingContent.isEmpty()) "Prefilling prompt..." else "Streaming",
+        enableThinkingMode = enableThinkingMode,
+        isGenerating = true,
+        isStreamingRow = true,
+        onRequestEdit = null,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageItemRow(
     role: MessageRole,
@@ -348,27 +428,75 @@ private fun MessageItemRow(
     tokensPerSecond: Double?,
     timeToFirstTokenMs: Long?,
     engineLabel: String?,
+    enableThinkingMode: Boolean,
+    isGenerating: Boolean,
+    isStreamingRow: Boolean = false,
+    onRequestEdit: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
+    var showUserMenu by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .widthIn(max = 680.dp),
     ) {
         if (role == MessageRole.USER) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .widthIn(max = 520.dp),
             ) {
-                SelectionContainer {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .combinedClickable(
+                            onClick = {},
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                showUserMenu = true
+                            },
+                        )
+                        .testTag("user_message_bubble"),
+                ) {
                     Text(
                         text = content,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showUserMenu,
+                    onDismissRequest = { showUserMenu = false },
+                ) {
+                    if (onRequestEdit != null) {
+                        DropdownMenuItem(
+                            text = { Text("Edit & Regenerate") },
+                            leadingIcon = {
+                                Icon(Icons.Outlined.Edit, contentDescription = null)
+                            },
+                            enabled = !isGenerating,
+                            onClick = {
+                                showUserMenu = false
+                                onRequestEdit()
+                            },
+                            modifier = Modifier.testTag("edit_regenerate_menu_item"),
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Copy") },
+                        leadingIcon = {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null)
+                        },
+                        onClick = {
+                            showUserMenu = false
+                            clipboard.setText(AnnotatedString(content))
+                        },
                     )
                 }
             }
@@ -393,7 +521,11 @@ private fun MessageItemRow(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    FormattedAssistantContent(content = content)
+                    FormattedAssistantContent(
+                        content = content,
+                        enableThinkingMode = enableThinkingMode,
+                        isStreamingRow = isStreamingRow,
+                    )
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(
@@ -437,47 +569,163 @@ private fun MessageItemRow(
 }
 
 @Composable
-private fun FormattedAssistantContent(content: String) {
-    val segments = content.split("```")
-    SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            segments.forEachIndexed { index, segment ->
-                if (index % 2 == 1) {
-                    val lines = segment.lines()
-                    val lang = lines.firstOrNull()?.trim().orEmpty()
-                    val code = if (lines.size > 1 && lang.length <= 16 && !lang.contains(' ')) {
-                        lines.drop(1).joinToString("\n")
-                    } else {
-                        segment
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+private fun EditUserMessageDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var draft by remember(initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit Message & Regenerate") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_user_message_input"),
+                )
+                Text(
+                    text = "Replies from this turn onward will be replaced cleanly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(draft) },
+                enabled = draft.isNotBlank(),
+                modifier = Modifier.testTag("confirm_edit_regenerate_button"),
+            ) {
+                Text("Regenerate")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun FormattedAssistantContent(
+    content: String,
+    enableThinkingMode: Boolean,
+    isStreamingRow: Boolean,
+) {
+    val parsed = remember(content, enableThinkingMode) {
+        ThoughtParser.parse(content)
+    }
+    var thoughtExpanded by remember { mutableStateOf(false) }
+    val showThoughtPill = enableThinkingMode &&
+        (!parsed.thoughtProcess.isNullOrBlank() || parsed.isThinkingInProgress)
+    val autoOpenWhileThinking = parsed.isThinkingInProgress && parsed.visibleContent.isBlank()
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (showThoughtPill) {
+            Surface(
+                onClick = { thoughtExpanded = !thoughtExpanded },
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            if (lang.isNotEmpty() && lang.length <= 16 && !lang.contains(' ')) {
-                                Text(
-                                    text = lang,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Psychology,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = code.trimEnd(),
-                                style = MonoCodeStyle,
+                                text = if (parsed.isThinkingInProgress && isStreamingRow) {
+                                    "Thinking..."
+                                } else {
+                                    "Thought Process"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (thoughtExpanded || autoOpenWhileThinking) {
+                                Icons.Default.ExpandLess
+                            } else {
+                                Icons.Default.ExpandMore
+                            },
+                            contentDescription = "Toggle thought process",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    AnimatedVisibility(visible = thoughtExpanded || autoOpenWhileThinking) {
+                        Text(
+                            text = parsed.thoughtProcess.orEmpty().ifEmpty { "..." },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        val displayBody = parsed.visibleContent
+        if (displayBody.isNotEmpty() || !showThoughtPill) {
+            val segments = displayBody.ifEmpty { "..." }.split("```")
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    segments.forEachIndexed { index, segment ->
+                        if (index % 2 == 1) {
+                            val lines = segment.lines()
+                            val lang = lines.firstOrNull()?.trim().orEmpty()
+                            val code = if (lines.size > 1 && lang.length <= 16 && !lang.contains(' ')) {
+                                lines.drop(1).joinToString("\n")
+                            } else {
+                                segment
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    if (lang.isNotEmpty() && lang.length <= 16 && !lang.contains(' ')) {
+                                        Text(
+                                            text = lang,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                    }
+                                    Text(
+                                        text = code.trimEnd(),
+                                        style = MonoCodeStyle,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    )
+                                }
+                            }
+                        } else if (segment.isNotBlank()) {
+                            Text(
+                                text = segment.trim(),
+                                style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
                             )
                         }
                     }
-                } else if (segment.isNotBlank()) {
-                    Text(
-                        text = segment.trim(),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
                 }
             }
         }

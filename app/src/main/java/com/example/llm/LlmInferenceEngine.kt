@@ -33,6 +33,8 @@ interface LlmInferenceEngine {
     val engineType: InferenceEngineType
     val activeBackend: HardwareBackend
     val loadedModelId: Long?
+    val runtimeDetail: String?
+        get() = null
 
     suspend fun loadModel(
         model: ImportedModelEntity,
@@ -57,6 +59,8 @@ interface LlmInferenceEngine {
     ): String
 
     fun consumeLastTurnBenchmark(): EngineTurnBenchmark? = null
+
+    suspend fun resetConversationCache() = Unit
 
     suspend fun cancelGeneration()
 

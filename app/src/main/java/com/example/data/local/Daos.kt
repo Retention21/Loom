@@ -86,8 +86,19 @@ interface ConversationDao {
     @Query("SELECT * FROM chat_messages WHERE conversationId = :conversationId ORDER BY createdAt ASC, id ASC")
     suspend fun getMessagesSnapshot(conversationId: Long): List<ChatMessageEntity>
 
+    @Query("SELECT * FROM chat_messages WHERE id = :id LIMIT 1")
+    suspend fun getMessageById(id: Long): ChatMessageEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMessage(message: ChatMessageEntity): Long
+
+    @Query("UPDATE chat_messages SET content = :newContent WHERE id = :id")
+    suspend fun updateMessageContent(id: Long, newContent: String)
+
+    @Query(
+        "DELETE FROM chat_messages WHERE conversationId = :conversationId AND (createdAt > :afterCreatedAt OR (createdAt = :afterCreatedAt AND id > :afterId))"
+    )
+    suspend fun deleteMessagesAfter(conversationId: Long, afterCreatedAt: Long, afterId: Long)
 
     @Query("DELETE FROM chat_messages WHERE id = :id")
     suspend fun deleteMessageById(id: Long)

@@ -128,4 +128,41 @@ object ModelStorageHelper {
 
         destFile.absolutePath
     }
+
+    /**
+     * Measures strictly inference-accelerating cache data (compiled OpenCL shaders / repacked weight caches).
+     */
+    fun getInferenceCacheSizeBytes(context: Context): Long {
+        val shaderCache = File(context.cacheDir, "litertlm_cache")
+        if (!shaderCache.exists()) return 0L
+        return shaderCache.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    /**
+     * Purges non-inference scratch artifacts if any exist, or clears compiled shader cache on user request.
+     */
+    suspend fun clearInferenceCache(
+        context: Context,
+        includeShaderCache: Boolean = true,
+    ): Long = withContext(Dispatchers.IO) {
+        var reclaimed = 0L
+        val cacheRoot = context.cacheDir ?: return@withContext 0L
+        cacheRoot.listFiles()?.forEach { child ->
+            val isShaderDir = child.name == "litertlm_cache"
+            if (!isShaderDir || includeShaderCache) {
+                reclaimed += child.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                runCatching { child.deleteRecursively() }
+            }
+        }
+        reclaimed
+    }
+
+    suspend fun pruneNonInferenceTempCaches(context: Context) = withContext(Dispatchers.IO) {
+        val cacheRoot = context.cacheDir ?: return@withContext
+        cacheRoot.listFiles()?.forEach { child ->
+            if (child.name != "litertlm_cache") {
+                runCatching { child.deleteRecursively() }
+            }
+        }
+    }
 }

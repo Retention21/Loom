@@ -211,4 +211,88 @@ class ExampleUnitTest {
             ),
         )
     }
+
+    @Test
+    fun contextRamPredictor_gradesLightMidHeavyAndAppliesHalfKv() {
+        val light = com.example.llm.ContextRamPredictor.predict(
+            requestedContext = 2048,
+            halfKvCache = false,
+            activeModelSizeBytes = 1_500L * 1024L * 1024L,
+            totalDeviceRamMb = 12_288L,
+            availableDeviceRamMb = 6_144L,
+        )
+        assertEquals(com.example.llm.RamRiskLevel.LIGHT, light.riskLevel)
+
+        val heavy16k = com.example.llm.ContextRamPredictor.predict(
+            requestedContext = 16384,
+            halfKvCache = false,
+            activeModelSizeBytes = 4_200L * 1024L * 1024L,
+            totalDeviceRamMb = 8_192L,
+            availableDeviceRamMb = 4_096L,
+        )
+        assertEquals(com.example.llm.RamRiskLevel.HEAVY, heavy16k.riskLevel)
+
+        val halved = com.example.llm.ContextRamPredictor.predict(
+            requestedContext = 16384,
+            halfKvCache = true,
+            activeModelSizeBytes = 4_200L * 1024L * 1024L,
+            totalDeviceRamMb = 8_192L,
+            availableDeviceRamMb = 4_096L,
+        )
+        assertTrue(halved.kvCacheMb < heavy16k.kvCacheMb)
+        assertEquals(8192, halved.effectiveKvTokens)
+        assertTrue(com.example.llm.ContextRamPredictor.SUPPORTED_CONTEXT_LENGTHS.contains(16384))
+    }
+
+    @Test
+    fun thoughtParser_extractsAndStripsThinkBlocksCleanly() {
+        val raw = "<think>First verify constraints.\nStep 2.</think>\nFinal concise answer."
+        val parsed = com.example.llm.ThoughtParser.parse(raw)
+        assertEquals("First verify constraints.\nStep 2.", parsed.thoughtProcess)
+        assertEquals("Final concise answer.", parsed.visibleContent)
+        assertFalse(parsed.isThinkingInProgress)
+
+        val streamingOpen = "<think>Still reasoning..."
+        val streamingParsed = com.example.llm.ThoughtParser.parse(streamingOpen)
+        assertTrue(streamingParsed.isThinkingInProgress)
+        assertEquals("Still reasoning...", streamingParsed.thoughtProcess)
+        assertEquals("", streamingParsed.visibleContent)
+
+        assertEquals("Final concise answer.", com.example.llm.ThoughtParser.stripThinkingTags(raw))
+    }
+
+    @Test
+    fun customSeedColorPalette_parsesHexAndRoundTripsHsv() {
+        val parsed = com.example.ui.theme.CustomSeedColorPalette.parseHexColorOrNull("#3B6AE8")
+        assertTrue(parsed != null)
+        assertEquals("#3B6AE8", com.example.ui.theme.CustomSeedColorPalette.formatHex(parsed!!))
+        assertEquals(null, com.example.ui.theme.CustomSeedColorPalette.parseHexColorOrNull("XYZ123"))
+        val hsv = com.example.ui.theme.CustomSeedColorPalette.rgbToHsv(parsed)
+        val reconstructed = com.example.ui.theme.CustomSeedColorPalette.hsvToColor(hsv[0], hsv[1], hsv[2])
+        assertEquals("#3B6AE8", com.example.ui.theme.CustomSeedColorPalette.formatHex(reconstructed))
+    }
+
+    @Test
+    fun socCapabilityDetector_parsesCpuInfoArmFlags() {
+        val sample = """
+            processor : 0
+            BogoMIPS  : 48.00
+            Features  : fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm jscvt fcma lrcpc dcpop sha3 sm3 sm4 asimddp sha512 sve asimdfhm dit uscat ilrcpc flagm ssbs sb paca pacg dgh bti i8mm bf16 rng
+        """.trimIndent()
+        val parsed = com.example.llm.SocCapabilityDetector.parseCpuInfoFeatures(sample)
+        assertTrue(parsed.supportsDotProd)
+        assertTrue(parsed.supportsI8mm)
+        assertTrue(parsed.supportsSve)
+        assertTrue(parsed.supportsFp16)
+        assertFalse(parsed.supportsSme)
+    }
+
+    @Test
+    fun streamPacerHelper_splitsLongChunksWithoutDroppingCharacters() {
+        val raw = "Hello world from local KleidiAI!"
+        val pieces = com.example.llm.StreamPacerHelper.splitForSmoothPacing(raw)
+        assertEquals(raw, pieces.joinToString(""))
+        assertTrue(pieces.size >= 4)
+        assertEquals(listOf("Hi "), com.example.llm.StreamPacerHelper.splitForSmoothPacing("Hi "))
+    }
 }

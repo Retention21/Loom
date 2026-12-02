@@ -1,0 +1,466 @@
+#include <android/log.h>
+#include <jni.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "chat.h"
+#include "common.h"
+#include "ggml-backend.h"
+#include "llama.h"
+#include "sampling.h"
+
+#define LOG_TAG "LoomKleidiai"
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+namespace {
+
+constexpr int BATCH_SIZE = 512;
+constexpr int OVERFLOW_HEADROOM = 8;
+
+std::mutex g_mutex;
+llama_model * g_model = nullptr;
+llama_context * g_context = nullptr;
+common_batch g_batch;
+common_chat_templates_ptr g_chat_templates;
+common_sampler * g_sampler = nullptr;
+
+int g_n_ctx = 2048;
+llama_pos g_cur_pos = 0;
+std::atomic<bool> g_cancel_requested{false};
+std::atomic<bool> g_backend_initialized{false};
+
+void kleidiai_log_callback(enum ggml_log_level level, const char * text, void * /*user*/) {
+    if (!text) return;
+    int prio = ANDROID_LOG_INFO;
+    if (level == GGML_LOG_LEVEL_ERROR) prio = ANDROID_LOG_ERROR;
+    else if (level == GGML_LOG_LEVEL_WARN) prio = ANDROID_LOG_WARN;
+    else if (level == GGML_LOG_LEVEL_DEBUG) return;
+    __android_log_write(prio, LOG_TAG, text);
+}
+
+bool is_valid_utf8(const char * str) {
+    if (!str) return true;
+    const auto * bytes = reinterpret_cast<const unsigned char *>(str);
+    while (*bytes != 0x00) {
+        int num = 1;
+        if ((*bytes & 0x80) == 0x00) num = 1;
+        else if ((*bytes & 0xE0) == 0xC0) num = 2;
+        else if ((*bytes & 0xF0) == 0xE0) num = 3;
+        else if ((*bytes & 0xF8) == 0xF0) num = 4;
+        else return false;
+        bytes += 1;
+        for (int i = 1; i < num; ++i) {
+            if ((*bytes & 0xC0) != 0x80) return false;
+            bytes += 1;
+        }
+    }
+    return true;
+}
+
+void release_locked() {
+    if (g_sampler) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
+    g_chat_templates.reset();
+    g_batch = common_batch();
+    if (g_context) {
+        llama_free(g_context);
+        g_context = nullptr;
+    }
+    if (g_model) {
+        llama_model_free(g_model);
+        g_model = nullptr;
+    }
+    g_cur_pos = 0;
+}
+
+void shift_context_sliding() {
+    if (!g_context || g_cur_pos <= 64) return;
+    const int n_keep = std::min(64, g_cur_pos / 4);
+    const int n_discard = std::max(32, (g_cur_pos - n_keep) / 2);
+    llama_memory_seq_rm(llama_get_memory(g_context), 0, n_keep, n_keep + n_discard);
+    llama_memory_seq_add(llama_get_memory(g_context), 0, n_keep + n_discard, g_cur_pos, -n_discard);
+    g_cur_pos -= n_discard;
+}
+
+int decode_tokens_in_batches(const llama_tokens & tokens, bool want_last_logit) {
+    for (int i = 0; i < static_cast<int>(tokens.size()); i += BATCH_SIZE) {
+        if (g_cancel_requested.load(std::memory_order_acquire)) {
+            return -2;
+        }
+        const int cur = std::min(static_cast<int>(tokens.size()) - i, BATCH_SIZE);
+        while (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
+            shift_context_sliding();
+            if (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
+                break;
+            }
+        }
+        g_batch.clear();
+        for (int j = 0; j < cur; ++j) {
+            const bool is_last = want_last_logit && (i + j == static_cast<int>(tokens.size()) - 1);
+            g_batch.add(tokens[i + j], g_cur_pos + j, 0, is_last);
+        }
+        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+            return -1;
+        }
+        g_cur_pos += cur;
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeInitBackend(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_backend_initialized.exchange(true)) {
+        llama_log_set(kleidiai_log_callback, nullptr);
+        ggml_backend_load_all();
+        llama_backend_init();
+        LOGI("KleidiAI native backend initialized. System info: %s", llama_print_system_info());
+    }
+    return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeHasKleidiai(JNIEnv *, jobject) {
+#if LOOM_KLEIDIAI_ENABLED
+    const char * info = llama_print_system_info();
+    if (info != nullptr && std::strstr(info, "KLEIDIAI") != nullptr) {
+        return JNI_TRUE;
+    }
+    // Compiled with KleidiAI kernels (runtime AT_HWCAP check handles dotprod/i8mm/sve/sme dispatch)
+    return JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGetSystemInfo(JNIEnv * env, jobject) {
+    const char * info = llama_print_system_info();
+    return env->NewStringUTF(info ? info : "");
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModel(
+    JNIEnv * env,
+    jobject,
+    jstring j_path,
+    jint n_ctx,
+    jint n_threads,
+    jboolean use_mmap,
+    jboolean half_kv_cache
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_backend_initialized.exchange(true)) {
+        llama_log_set(kleidiai_log_callback, nullptr);
+        ggml_backend_load_all();
+        llama_backend_init();
+    }
+    release_locked();
+
+    const char * path = env->GetStringUTFChars(j_path, nullptr);
+    if (!path) return 1;
+    std::string model_path(path);
+    env->ReleaseStringUTFChars(j_path, path);
+
+    llama_model_params mparams = llama_model_default_params();
+    mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_MMAP : LLAMA_LOAD_MODE_NONE;
+    mparams.use_extra_bufts = true;
+    mparams.n_gpu_layers = 0;
+
+    g_model = llama_model_load_from_file(model_path.c_str(), mparams);
+    if (!g_model) {
+        LOGE("llama_model_load_from_file failed for %s", model_path.c_str());
+        return 2;
+    }
+
+    const int safe_ctx = std::max(256, static_cast<int>(n_ctx));
+    const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx = safe_ctx;
+    cparams.n_batch = std::min(BATCH_SIZE, safe_ctx);
+    cparams.n_ubatch = std::min(BATCH_SIZE, safe_ctx);
+    cparams.n_threads = safe_threads;
+    cparams.n_threads_batch = safe_threads;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
+    if (half_kv_cache == JNI_TRUE) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    }
+
+    g_context = llama_init_from_model(g_model, cparams);
+    if (!g_context) {
+        LOGE("llama_init_from_model failed (n_ctx=%d)", safe_ctx);
+        release_locked();
+        return 3;
+    }
+
+    g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
+    g_cur_pos = 0;
+    g_batch = common_batch(g_context);
+    g_chat_templates = common_chat_templates_init(g_model, "");
+    g_cancel_requested.store(false, std::memory_order_release);
+
+    LOGI("Loaded model cleanly: n_ctx=%d threads=%d q8_kv=%d",
+         g_n_ctx, safe_threads, half_kv_cache == JNI_TRUE ? 1 : 0);
+    return 0;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeFormatChatPrompt(
+    JNIEnv * env,
+    jobject,
+    jobjectArray j_roles,
+    jobjectArray j_contents,
+    jboolean add_generation_prompt,
+    jboolean enable_thinking
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_model || !g_chat_templates) {
+        return env->NewStringUTF("");
+    }
+    if (!common_chat_templates_was_explicit(g_chat_templates.get())) {
+        return env->NewStringUTF("");
+    }
+
+    const jsize count = env->GetArrayLength(j_roles);
+    if (count <= 0 || env->GetArrayLength(j_contents) != count) {
+        return env->NewStringUTF("");
+    }
+
+    common_chat_templates_inputs inputs;
+    inputs.add_generation_prompt = (add_generation_prompt == JNI_TRUE);
+    inputs.use_jinja = true;
+    inputs.enable_thinking = (enable_thinking == JNI_TRUE);
+
+    for (jsize i = 0; i < count; ++i) {
+        auto j_role = static_cast<jstring>(env->GetObjectArrayElement(j_roles, i));
+        auto j_content = static_cast<jstring>(env->GetObjectArrayElement(j_contents, i));
+        const char * r_cstr = j_role ? env->GetStringUTFChars(j_role, nullptr) : "";
+        const char * c_cstr = j_content ? env->GetStringUTFChars(j_content, nullptr) : "";
+        common_chat_msg msg;
+        msg.role = r_cstr ? r_cstr : "";
+        msg.content = c_cstr ? c_cstr : "";
+        inputs.messages.push_back(std::move(msg));
+        if (j_role && r_cstr) env->ReleaseStringUTFChars(j_role, r_cstr);
+        if (j_content && c_cstr) env->ReleaseStringUTFChars(j_content, c_cstr);
+        if (j_role) env->DeleteLocalRef(j_role);
+        if (j_content) env->DeleteLocalRef(j_content);
+    }
+
+    try {
+        auto params = common_chat_templates_apply(g_chat_templates.get(), inputs);
+        return env->NewStringUTF(params.prompt.str().c_str());
+    } catch (...) {
+        // Fallback cleanly to non-Jinja template if embedded Jinja raises an exception
+        try {
+            inputs.use_jinja = false;
+            auto params = common_chat_templates_apply(g_chat_templates.get(), inputs);
+            return env->NewStringUTF(params.prompt.str().c_str());
+        } catch (...) {
+            return env->NewStringUTF("");
+        }
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeResetKv(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_context) {
+        llama_memory_clear(llama_get_memory(g_context), false);
+    }
+    g_cur_pos = 0;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeCancel(JNIEnv *, jobject) {
+    g_cancel_requested.store(true, std::memory_order_release);
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
+    JNIEnv * env,
+    jobject,
+    jstring j_prompt,
+    jboolean reset_kv,
+    jfloat temperature,
+    jint top_k,
+    jfloat top_p,
+    jfloat repeat_penalty,
+    jint max_tokens,
+    jint n_threads,
+    jobject j_callback
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context || !g_model || !j_callback) {
+        return;
+    }
+
+    jclass cb_cls = env->GetObjectClass(j_callback);
+    jmethodID on_delta = env->GetMethodID(cb_cls, "onDelta", "(Ljava/lang/String;)V");
+    jmethodID on_benchmark = env->GetMethodID(cb_cls, "onBenchmark", "(JIDID)V");
+    jmethodID on_complete = env->GetMethodID(cb_cls, "onComplete", "()V");
+    jmethodID on_error = env->GetMethodID(cb_cls, "onError", "(Ljava/lang/String;)V");
+
+    auto emit_error = [&](const char * msg) {
+        if (on_error) {
+            jstring jmsg = env->NewStringUTF(msg ? msg : "Native generation error");
+            env->CallVoidMethod(j_callback, on_error, jmsg);
+            env->DeleteLocalRef(jmsg);
+        }
+    };
+
+    const char * prompt_cstr = env->GetStringUTFChars(j_prompt, nullptr);
+    std::string prompt(prompt_cstr ? prompt_cstr : "");
+    if (prompt_cstr) env->ReleaseStringUTFChars(j_prompt, prompt_cstr);
+
+    g_cancel_requested.store(false, std::memory_order_release);
+    const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+    llama_set_n_threads(g_context, safe_threads, safe_threads);
+
+    if (reset_kv == JNI_TRUE) {
+        llama_memory_clear(llama_get_memory(g_context), false);
+        g_cur_pos = 0;
+    }
+
+    auto tokens = common_tokenize(
+        g_context,
+        prompt,
+        /* add_special = */ (reset_kv == JNI_TRUE),
+        /* parse_special = */ true
+    );
+    if (tokens.empty()) {
+        emit_error("Prompt tokenized to 0 tokens.");
+        return;
+    }
+
+    const int max_prompt_tokens = std::max(64, g_n_ctx - OVERFLOW_HEADROOM - 16);
+    if (static_cast<int>(tokens.size()) > max_prompt_tokens) {
+        tokens.erase(tokens.begin(), tokens.begin() + (tokens.size() - max_prompt_tokens));
+    }
+
+    const auto t_start = std::chrono::steady_clock::now();
+    const int decode_rc = decode_tokens_in_batches(tokens, /*want_last_logit=*/true);
+    if (decode_rc == -2) {
+        if (on_complete) env->CallVoidMethod(j_callback, on_complete);
+        return;
+    }
+    if (decode_rc != 0) {
+        emit_error("Failed during prompt evaluation (llama_process).");
+        return;
+    }
+    const auto t_prefill_end = std::chrono::steady_clock::now();
+
+    if (g_sampler) {
+        common_sampler_free(g_sampler);
+        g_sampler = nullptr;
+    }
+    common_params_sampling sparams;
+    sparams.temp = std::max(0.0f, static_cast<float>(temperature));
+    sparams.top_k = std::max(1, static_cast<int>(top_k));
+    sparams.top_p = std::max(0.05f, std::min(1.0f, static_cast<float>(top_p)));
+    sparams.penalty_repeat = std::max(1.0f, static_cast<float>(repeat_penalty));
+    sparams.penalty_last_n = 64;
+    g_sampler = common_sampler_init(g_model, sparams);
+    if (!g_sampler) {
+        emit_error("Failed to initialize KleidiAI sampler.");
+        return;
+    }
+
+    const auto * vocab = llama_model_get_vocab(g_model);
+    const int safe_max_tokens = std::max(32, static_cast<int>(max_tokens));
+    std::string pending_utf8;
+    int generated_tokens = 0;
+    bool recorded_first_token = false;
+    auto t_first_token = t_prefill_end;
+
+    for (int step = 0; step < safe_max_tokens; ++step) {
+        if (g_cancel_requested.load(std::memory_order_acquire)) {
+            break;
+        }
+        if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
+            shift_context_sliding();
+        }
+
+        const llama_token tok = common_sampler_sample(g_sampler, g_context, -1);
+        common_sampler_accept(g_sampler, tok, true);
+
+        if (llama_vocab_is_eog(vocab, tok)) {
+            break;
+        }
+
+        const std::string piece = common_token_to_piece(g_context, tok);
+        pending_utf8 += piece;
+        generated_tokens += 1;
+        if (!recorded_first_token) {
+            t_first_token = std::chrono::steady_clock::now();
+            recorded_first_token = true;
+        }
+
+        if (is_valid_utf8(pending_utf8.c_str()) && !pending_utf8.empty()) {
+            jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
+            if (jchunk && on_delta) {
+                env->CallVoidMethod(j_callback, on_delta, jchunk);
+            }
+            if (jchunk) env->DeleteLocalRef(jchunk);
+            pending_utf8.clear();
+        }
+
+        g_batch.clear();
+        g_batch.add(tok, g_cur_pos, 0, true);
+        if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+            emit_error("Decode failed during token generation.");
+            return;
+        }
+        g_cur_pos += 1;
+    }
+
+    const auto t_end = std::chrono::steady_clock::now();
+    const long long ttft_ms = std::max(1LL, std::chrono::duration_cast<std::chrono::milliseconds>(t_first_token - t_start).count());
+    const double prefill_sec = std::max(0.001, std::chrono::duration<double>(t_prefill_end - t_start).count());
+    const double prefill_tps = static_cast<double>(tokens.size()) / prefill_sec;
+    const double decode_sec = std::max(0.001, std::chrono::duration<double>(t_end - t_first_token).count());
+    const double decode_tps = (generated_tokens > 1)
+        ? static_cast<double>(generated_tokens - 1) / decode_sec
+        : 0.0;
+
+    if (on_benchmark) {
+        env->CallVoidMethod(
+            j_callback,
+            on_benchmark,
+            static_cast<jlong>(ttft_ms),
+            static_cast<jint>(generated_tokens),
+            static_cast<jdouble>(decode_tps),
+            static_cast<jint>(tokens.size()),
+            static_cast<jdouble>(prefill_tps)
+        );
+    }
+    if (on_complete) {
+        env->CallVoidMethod(j_callback, on_complete);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeRelease(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    release_locked();
+}
+
+} // extern "C"

@@ -1,6 +1,7 @@
 package com.example.data.model
 
 import com.example.llm.CpuTopologyHelper
+import com.example.llm.SocCapabilityDetector
 import com.example.ui.theme.ThemePreference
 
 const val DEFAULT_LOREBOOK_RULES: String =
@@ -10,29 +11,47 @@ const val DEFAULT_LOREBOOK_RULES: String =
         "3. Never invent unstated details.\n" +
         "4. If nothing durable changed, output: NONE"
 
+const val STREAM_PACE_MIN_TPS: Float = 1f
+const val STREAM_PACE_MAX_VALUE: Float = 61f
+
 data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
     val lorebookContextLength: Int = 1024,
     val cpuThreads: Int = CpuTopologyHelper.detectedProfile.bigCoreCount,
+    // Always auto-enabled efficiency features (no redundant UI clutter)
     val litertAutoCpuThreads: Boolean = true,
     val enableYnnpack: Boolean = true,
     val useMmap: Boolean = true,
+    // Advanced kernel & precision controls
+    val enableKleidiai: Boolean = SocCapabilityDetector.detectedProfile.supportsKleidiaiByDefault,
     val halfKvCache: Boolean = false,
     val useFp16Activations: Boolean = false,
+    // Granular sampling
     val temperature: Float = 0.7f,
     val topK: Int = 40,
     val topP: Float = 0.92f,
+    val repetitionPenalty: Float = 1.1f,
     val maxGenerateTokens: Int = 512,
+    // Output & streaming behavior
+    val enableThinkingMode: Boolean = false,
+    val enableBufferedStreaming: Boolean = false,
+    val streamingPaceTokensPerSec: Float = 18f,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
+    // Lorebook
     val lorebookAutoIntervalN: Int = 50,
     val lorebookTokenBudget: Int = 384,
     val lorebookRulesPrompt: String = DEFAULT_LOREBOOK_RULES,
+    // Runtime & theme
     val unloadOnBackground: Boolean = true,
     val showTelemetryStrip: Boolean = true,
     val adaptiveHighRefreshRate: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val dynamicColor: Boolean = true,
+    val customThemeSeedHex: String = "",
 ) {
+    val isStreamingPaceUnthrottled: Boolean
+        get() = !enableBufferedStreaming || streamingPaceTokensPerSec >= STREAM_PACE_MAX_VALUE
+
     fun effectiveContextLength(baseContextLength: Int): Int {
         return if (halfKvCache) {
             (baseContextLength / 2).coerceAtLeast(512)

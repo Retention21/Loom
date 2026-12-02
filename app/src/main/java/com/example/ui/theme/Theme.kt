@@ -72,6 +72,7 @@ enum class ThemePreference {
 fun PocketLmTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
     dynamicColor: Boolean = true,
+    customSeedHex: String = "",
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themePreference) {
@@ -80,11 +81,19 @@ fun PocketLmTheme(
         ThemePreference.LIGHT -> false
     }
 
+    val customSeed = if (!dynamicColor) {
+        CustomSeedColorPalette.parseHexColorOrNull(customSeedHex)
+    } else {
+        null
+    }
+
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+        customSeed != null && darkTheme -> CustomSeedColorPalette.buildDarkScheme(customSeed)
+        customSeed != null && !darkTheme -> CustomSeedColorPalette.buildLightScheme(customSeed)
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
     }

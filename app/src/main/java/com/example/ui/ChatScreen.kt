@@ -190,6 +190,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         messages = messages,
                         streamingContent = uiState.streamingContent,
                         isGenerating = uiState.isGenerating,
+                        enableThinkingMode = tuning.enableThinkingMode,
+                        onEditAndRegenerate = { msgId, updatedText ->
+                            viewModel.editUserMessageAndRegenerate(msgId, updatedText)
+                        },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -205,6 +209,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             isImporting = uiState.isImportingModel,
             importProgress = uiState.importProgress,
             importFileName = uiState.importFileName,
+            shaderCacheSizeBytes = uiState.shaderCacheSizeBytes,
             initialTab = modelSheetTab,
             onDismiss = { showModelSheet = false },
             onImportModel = { role ->
@@ -219,6 +224,9 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             onUnloadModel = { viewModel.unloadActiveModel() },
             onDeleteModel = { model -> viewModel.deleteModel(model) },
             onUpdateTuning = { transform -> viewModel.updateTuning(transform) },
+            onReloadActiveModel = { viewModel.reloadActiveModelIfResident() },
+            onClearShaderCache = { viewModel.clearShaderCache() },
+            onRefreshShaderCache = { viewModel.refreshShaderCacheSize() },
         )
     }
 

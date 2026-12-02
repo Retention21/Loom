@@ -1,6 +1,13 @@
 package com.example.ui.theme
 
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 // Editorial Graphite & Sage-Mint Fallback Palette (used when Dynamic Color is unavailable or disabled)
 val SageMint80 = Color(0xFF7EE8C6)
@@ -50,3 +57,155 @@ val LightOnSurface = Color(0xFF171D1B)
 val LightOnSurfaceVariant = Color(0xFF4A5651)
 val LightOutline = Color(0xFF75827C)
 val LightOutlineVariant = Color(0xFFC4CFC9)
+
+// Context RAM Predictor indicator colors (accessible contrast on dark & light surfaces)
+val RamLightGreen = Color(0xFF2E9E63)
+val RamMidOrange = Color(0xFFE07A22)
+val RamHeavyRed = Color(0xFFD94343)
+
+object CustomSeedColorPalette {
+
+    fun parseHexColorOrNull(raw: String): Color? {
+        val cleaned = raw.trim().removePrefix("#")
+        if (cleaned.length != 6) return null
+        val rgb = cleaned.toIntOrNull(16) ?: return null
+        val r = ((rgb shr 16) and 0xFF) / 255f
+        val g = ((rgb shr 8) and 0xFF) / 255f
+        val b = (rgb and 0xFF) / 255f
+        return Color(red = r, green = g, blue = b, alpha = 1f)
+    }
+
+    fun formatHex(color: Color): String {
+        val argb = color.toArgb()
+        return String.format("#%06X", argb and 0xFFFFFF)
+    }
+
+    fun rgbToHsv(color: Color): FloatArray {
+        val r = color.red
+        val g = color.green
+        val b = color.blue
+        val cMax = max(r, max(g, b))
+        val cMin = min(r, min(g, b))
+        val delta = cMax - cMin
+
+        val hue = when {
+            delta < 1e-5f -> 0f
+            cMax == r -> 60f * (((g - b) / delta) % 6f)
+            cMax == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+
+        val sat = if (cMax <= 1e-5f) 0f else delta / cMax
+        return floatArrayOf(hue, sat.coerceIn(0f, 1f), cMax.coerceIn(0f, 1f))
+    }
+
+    fun hsvToColor(hue: Float, saturation: Float, value: Float): Color {
+        val h = ((hue % 360f) + 360f) % 360f
+        val s = saturation.coerceIn(0f, 1f)
+        val v = value.coerceIn(0f, 1f)
+        val c = v * s
+        val x = c * (1f - abs((h / 60f) % 2f - 1f))
+        val m = v - c
+        val (rp, gp, bp) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return Color(
+            red = (rp + m).coerceIn(0f, 1f),
+            green = (gp + m).coerceIn(0f, 1f),
+            blue = (bp + m).coerceIn(0f, 1f),
+            alpha = 1f,
+        )
+    }
+
+    fun buildDarkScheme(seed: Color): ColorScheme {
+        val hsv = rgbToHsv(seed)
+        val h = hsv[0]
+        val s = hsv[1].coerceAtLeast(0.28f)
+        val primary = hsvToColor(h, (s * 0.65f).coerceIn(0.25f, 0.72f), 0.92f)
+        val onPrimary = hsvToColor(h, s.coerceIn(0.4f, 0.9f), 0.20f)
+        val primaryContainer = hsvToColor(h, (s * 0.78f).coerceIn(0.30f, 0.85f), 0.34f)
+        val onPrimaryContainer = hsvToColor(h, (s * 0.35f).coerceIn(0.15f, 0.45f), 0.96f)
+        val secondary = hsvToColor((h + 24f) % 360f, 0.28f, 0.82f)
+        val secondaryContainer = hsvToColor((h + 24f) % 360f, 0.32f, 0.28f)
+        val tertiary = hsvToColor((h + 60f) % 360f, 0.38f, 0.88f)
+        val tertiaryContainer = hsvToColor((h + 60f) % 360f, 0.42f, 0.30f)
+
+        val bg = hsvToColor(h, 0.14f, 0.08f)
+        val surface = hsvToColor(h, 0.14f, 0.10f)
+        val surfLow = hsvToColor(h, 0.14f, 0.13f)
+        val surfMid = hsvToColor(h, 0.15f, 0.16f)
+        val surfHigh = hsvToColor(h, 0.16f, 0.20f)
+
+        return darkColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = hsvToColor((h + 24f) % 360f, 0.35f, 0.18f),
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = hsvToColor((h + 24f) % 360f, 0.20f, 0.92f),
+            tertiary = tertiary,
+            onTertiary = hsvToColor((h + 60f) % 360f, 0.40f, 0.18f),
+            tertiaryContainer = tertiaryContainer,
+            background = bg,
+            onBackground = DarkOnSurface,
+            surface = surface,
+            onSurface = DarkOnSurface,
+            onSurfaceVariant = DarkOnSurfaceVariant,
+            surfaceContainerLow = surfLow,
+            surfaceContainer = surfMid,
+            surfaceContainerHigh = surfHigh,
+            outline = hsvToColor(h, 0.15f, 0.32f),
+            outlineVariant = hsvToColor(h, 0.14f, 0.22f),
+        )
+    }
+
+    fun buildLightScheme(seed: Color): ColorScheme {
+        val hsv = rgbToHsv(seed)
+        val h = hsv[0]
+        val s = hsv[1].coerceAtLeast(0.32f)
+        val primary = hsvToColor(h, s.coerceIn(0.42f, 0.88f), 0.48f)
+        val primaryContainer = hsvToColor(h, (s * 0.42f).coerceIn(0.18f, 0.48f), 0.94f)
+        val onPrimaryContainer = hsvToColor(h, s.coerceIn(0.5f, 0.95f), 0.18f)
+        val secondary = hsvToColor((h + 24f) % 360f, 0.34f, 0.45f)
+        val secondaryContainer = hsvToColor((h + 24f) % 360f, 0.22f, 0.91f)
+        val tertiary = hsvToColor((h + 60f) % 360f, 0.44f, 0.48f)
+        val tertiaryContainer = hsvToColor((h + 60f) % 360f, 0.28f, 0.92f)
+
+        val bg = hsvToColor(h, 0.04f, 0.98f)
+        val surface = hsvToColor(h, 0.04f, 0.98f)
+        val surfLow = hsvToColor(h, 0.05f, 0.95f)
+        val surfMid = hsvToColor(h, 0.06f, 0.92f)
+        val surfHigh = hsvToColor(h, 0.07f, 0.89f)
+
+        return lightColorScheme(
+            primary = primary,
+            onPrimary = Color.White,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = secondary,
+            onSecondary = Color.White,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = hsvToColor((h + 24f) % 360f, 0.45f, 0.16f),
+            tertiary = tertiary,
+            onTertiary = Color.White,
+            tertiaryContainer = tertiaryContainer,
+            background = bg,
+            onBackground = LightOnSurface,
+            surface = surface,
+            onSurface = LightOnSurface,
+            onSurfaceVariant = LightOnSurfaceVariant,
+            surfaceContainerLow = surfLow,
+            surfaceContainer = surfMid,
+            surfaceContainerHigh = surfHigh,
+            outline = hsvToColor(h, 0.12f, 0.50f),
+            outlineVariant = hsvToColor(h, 0.08f, 0.80f),
+        )
+    }
+}

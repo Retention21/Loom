@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
             PocketLmTheme(
                 themePreference = tuning.themePreference,
                 dynamicColor = tuning.dynamicColor,
+                customSeedHex = tuning.customThemeSeedHex,
             ) {
                 ChatScreen(viewModel = viewModel)
             }

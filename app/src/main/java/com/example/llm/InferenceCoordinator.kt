@@ -22,6 +22,8 @@ data class ActiveModelState(
     val loadedModel: ImportedModelEntity? = null,
     val activeEngineType: InferenceEngineType? = null,
     val activeBackend: HardwareBackend? = null,
+    val runtimeDetail: String? = null,
+    val loadedWithKleidiai: Boolean? = null,
     val isLoading: Boolean = false,
     val loadingStatus: String? = null,
 )
@@ -105,11 +107,19 @@ class InferenceCoordinator(
             is EngineLoadResult.Success -> {
                 activeAdapter = targetAdapter
                 val latestModel = repository.getModelById(model.id) ?: model
-                val label = "${latestModel.preferredEngine.displayName} · ${result.actualBackend.name}"
+                val detail = targetAdapter.runtimeDetail
+                val detailSuffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
+                val label = "${latestModel.preferredEngine.displayName}$detailSuffix · ${result.actualBackend.name}"
                 _modelState.value = ActiveModelState(
                     loadedModel = latestModel,
                     activeEngineType = latestModel.preferredEngine,
                     activeBackend = result.actualBackend,
+                    runtimeDetail = detail,
+                    loadedWithKleidiai = if (latestModel.preferredEngine == InferenceEngineType.LLAMA_CPP) {
+                        detail == "KleidiAI"
+                    } else {
+                        null
+                    },
                     isLoading = false,
                 )
                 refreshRamTelemetry(engineLabelOverride = label)
@@ -136,6 +146,10 @@ class InferenceCoordinator(
 
     suspend fun cancelActiveGeneration() {
         activeAdapter?.cancelGeneration()
+    }
+
+    suspend fun resetActiveConversationCache() {
+        activeAdapter?.resetConversationCache()
     }
 
     suspend fun ensureChatModelLoaded(tuning: InferenceTuningConfig): EngineLoadResult {
@@ -204,9 +218,11 @@ class InferenceCoordinator(
                 val finalTtft = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L } ?: firstTokenMs
                 val finalTokens = nativeBench?.decodeTokenCount?.takeIf { it > 0 } ?: tokenCount
                 val resolvedBackend = adapter.activeBackend
-                val updatedLabel = "${adapter.engineType.displayName} · ${resolvedBackend.name}"
-                if (_modelState.value.activeBackend != resolvedBackend) {
-                    _modelState.update { it.copy(activeBackend = resolvedBackend) }
+                val detail = adapter.runtimeDetail
+                val detailSuffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
+                val updatedLabel = "${adapter.engineType.displayName}$detailSuffix · ${resolvedBackend.name}"
+                if (_modelState.value.activeBackend != resolvedBackend || _modelState.value.runtimeDetail != detail) {
+                    _modelState.update { it.copy(activeBackend = resolvedBackend, runtimeDetail = detail) }
                 }
                 val ram = TelemetryHelper.sampleRam(appContext)
                 _telemetry.update {

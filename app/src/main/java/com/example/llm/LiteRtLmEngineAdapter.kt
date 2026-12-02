@@ -39,10 +39,10 @@ import kotlin.math.roundToLong
 
 object LiteRtGpuEnvironment {
     fun isEmulator(): Boolean {
-        val fp = Build.FINGERPRINT.lowercase(Locale.ROOT)
-        val model = Build.MODEL.lowercase(Locale.ROOT)
-        val hw = Build.HARDWARE.lowercase(Locale.ROOT)
-        val product = Build.PRODUCT.lowercase(Locale.ROOT)
+        val fp = Build.FINGERPRINT.orEmpty().lowercase(Locale.ROOT)
+        val model = Build.MODEL.orEmpty().lowercase(Locale.ROOT)
+        val hw = Build.HARDWARE.orEmpty().lowercase(Locale.ROOT)
+        val product = Build.PRODUCT.orEmpty().lowercase(Locale.ROOT)
         return hw.contains("ranchu") ||
             hw.contains("goldfish") ||
             fp.startsWith("generic") ||
@@ -61,10 +61,10 @@ object LiteRtGpuEnvironment {
      * pre-G4 Tensor/Exynos/legacy Mali GPUs often run significantly faster on CPU (YNNPACK).
      */
     fun isOldMaliGpu(
-        hardware: String = Build.HARDWARE,
-        board: String = Build.BOARD,
-        socModel: String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else "",
-        model: String = Build.MODEL,
+        hardware: String = Build.HARDWARE.orEmpty(),
+        board: String = Build.BOARD.orEmpty(),
+        socModel: String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else "",
+        model: String = Build.MODEL.orEmpty(),
     ): Boolean {
         val lowerModel = model.lowercase(Locale.ROOT)
         val lowerBoard = board.lowercase(Locale.ROOT)
@@ -123,6 +123,7 @@ class LiteRtLmEngineAdapter(
         val temperature: Float,
         val topK: Int,
         val topP: Float,
+        val enableThinkingMode: Boolean,
     )
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -479,12 +480,25 @@ class LiteRtLmEngineAdapter(
         }
         var succeeded = false
         try {
+            val effectiveSystemInstruction = if (tuning.enableThinkingMode) {
+                systemInstruction
+            } else {
+                buildString {
+                    if (systemInstruction.isNotBlank()) {
+                        append(systemInstruction.trim())
+                        append('\n')
+                    }
+                    append("Respond directly and concisely. Do not output <think> tags, scratchpads, or internal reasoning chains.")
+                }
+            }
+
             val requestKey = ConvCacheKey(
                 conversationId = conversationId,
-                systemInstruction = systemInstruction,
+                systemInstruction = effectiveSystemInstruction,
                 temperature = tuning.temperature,
                 topK = tuning.topK,
                 topP = tuning.topP,
+                enableThinkingMode = tuning.enableThinkingMode,
             )
 
             val canReuseConversation = conversationId != null &&
@@ -504,7 +518,7 @@ class LiteRtLmEngineAdapter(
                     }
                 }
                 val convConfig = ConversationConfig(
-                    systemInstruction = Contents.of(systemInstruction),
+                    systemInstruction = Contents.of(effectiveSystemInstruction),
                     initialMessages = initialHistory,
                     samplerConfig = SamplerConfig(
                         topK = tuning.topK,
@@ -678,6 +692,15 @@ class LiteRtLmEngineAdapter(
         conversation = null
         activeConvKey = null
         activeConvTurnCount = 0
+    }
+
+    override val runtimeDetail: String?
+        get() = if (activeBackend == HardwareBackend.GPU) "OpenCL" else "YNNPACK"
+
+    override suspend fun resetConversationCache() {
+        withContext(dispatcher) {
+            invalidateConversation()
+        }
     }
 
     override suspend fun cancelGeneration() {

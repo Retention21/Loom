@@ -49,6 +49,7 @@ class LlamaCppEngineAdapter(
         val conversationId: Long,
         val modelId: Long,
         val systemInstruction: String,
+        val enableThinkingMode: Boolean,
         val lastFormattedPrompt: String,
         val lastReplyRaw: String,
         val recordedTurns: List<ChatTurn>,
@@ -59,7 +60,7 @@ class LlamaCppEngineAdapter(
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Loom-LlamaCpp").apply { priority = Thread.NORM_PRIORITY }
     }
-    // Single-threaded native dispatcher serializing all JNI calls to LlamaBridge / LlamaSession
+    // Single-threaded native dispatcher serializing all JNI calls to KleidiAI / LlamaBridge
     private val dispatcher = executor.asCoroutineDispatcher()
     private val hintHelper = PerformanceHintHelper(appContext)
 
@@ -67,8 +68,10 @@ class LlamaCppEngineAdapter(
     private var activeSession: LlamaSession? = null
     private var sessionSnapshot: SessionSnapshot? = null
     private var loadedContextLength: Int = 2048
+    private var useKleidiaiRuntime: Boolean = false
     private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
+    private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
 
     override val engineType: InferenceEngineType = InferenceEngineType.LLAMA_CPP
 
@@ -79,6 +82,12 @@ class LlamaCppEngineAdapter(
     @Volatile
     override var loadedModelId: Long? = null
         private set
+
+    override val runtimeDetail: String
+        get() = if (useKleidiaiRuntime) "KleidiAI" else "NEON"
+
+    override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
+        lastTurnBenchmark.getAndSet(null)
 
     override suspend fun loadModel(
         model: ImportedModelEntity,
@@ -92,69 +101,98 @@ class LlamaCppEngineAdapter(
         }
 
         releaseInternal()
+        lastTurnBenchmark.set(null)
 
         val fallbackNotice = if (model.preferredBackend == HardwareBackend.GPU) {
-            "GPU acceleration uses LiteRT-LM; llama.cpp is running on optimized ARM CPU (NEON/mmap)."
+            "GPU acceleration uses LiteRT-LM; llama.cpp is running on optimized ARM CPU."
         } else {
             null
         }
 
-        applyBridgeParams(
+        val wantKleidiai = tuning.enableKleidiai && LoomKleidiaiBridge.ensureLoaded()
+        val effectiveThreads = tuning.cpuThreads.coerceIn(1, 12)
+
+        val resolvedPath = resolveGgufReadablePath(model)
+            ?: return@withContext EngineLoadResult.Failure(
+                "Unable to access or verify GGUF header for ${model.displayName}."
+            )
+
+        if (wantKleidiai) {
+            val rc = runCatching {
+                LoomKleidiaiBridge.nativeLoadModel(
+                    modelPath = resolvedPath,
+                    nCtx = contextLength.coerceAtLeast(256),
+                    nThreads = effectiveThreads,
+                    useMmap = true,
+                    halfKvCache = tuning.halfKvCache,
+                )
+            }.getOrDefault(-1)
+            if (rc == 0) {
+                useKleidiaiRuntime = true
+                onModelInitialized(model.id, contextLength, attachLegacySession = false)
+                val kernelNotice = if (LoomKleidiaiBridge.hasKleidiaiKernels()) {
+                    fallbackNotice
+                } else {
+                    fallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+                }
+                return@withContext EngineLoadResult.Success(
+                    actualBackend = HardwareBackend.CPU,
+                    fallbackNotice = kernelNotice,
+                )
+            }
+            // Fall through cleanly to legacy NEON bridge if KleidiAI loader failed
+            runCatching { LoomKleidiaiBridge.nativeRelease() }
+        }
+
+        applyLegacyBridgeParams(
             contextLength = contextLength,
             tuning = tuning,
             temperature = tuning.temperature,
             topK = tuning.topK,
             topP = tuning.topP,
+            repetitionPenalty = tuning.repetitionPenalty,
             maxTokens = tuning.maxGenerateTokens,
         )
 
+        val loaded = runCatching { LlamaBridge.initGenerateModel(resolvedPath) }
+        if (loaded.getOrDefault(false)) {
+            useKleidiaiRuntime = false
+            onModelInitialized(model.id, contextLength, attachLegacySession = true)
+            return@withContext EngineLoadResult.Success(
+                actualBackend = HardwareBackend.CPU,
+                fallbackNotice = fallbackNotice,
+            )
+        }
+
+        val err = loaded.exceptionOrNull()?.message
+            ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Ensure free RAM is sufficient or reduce n_ctx in Tuning."
+        EngineLoadResult.Failure(err)
+    }
+
+    private suspend fun resolveGgufReadablePath(model: ImportedModelEntity): String? {
         val existingLocalPath = model.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
         if (existingLocalPath != null) {
-            if (!ModelStorageHelper.verifyGgufFileMagic(existingLocalPath)) {
-                return@withContext EngineLoadResult.Failure(
-                    "Invalid GGUF header in ${model.displayName}. The file may be corrupted or incomplete."
-                )
-            }
-            val loaded = runCatching { LlamaBridge.initGenerateModel(existingLocalPath) }
-            if (loaded.getOrDefault(false)) {
-                onModelInitialized(model.id, contextLength)
-                return@withContext EngineLoadResult.Success(
-                    actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = fallbackNotice,
-                )
-            }
-            val cause = loaded.exceptionOrNull()?.message
-            return@withContext EngineLoadResult.Failure(
-                cause ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Check available RAM or lower n_ctx."
-            )
+            return if (ModelStorageHelper.verifyGgufFileMagic(existingLocalPath)) existingLocalPath else null
         }
 
         val uri = Uri.parse(model.uriString)
         if (!ModelStorageHelper.verifyGgufUriMagic(appContext, uri)) {
-            return@withContext EngineLoadResult.Failure(
-                "Unable to verify GGUF header for ${model.displayName}. Ensure read permission is valid and the download completed."
-            )
+            return null
         }
 
-        // 1. Try zero-copy SAF file descriptor path (/proc/self/fd/<fd>) first
+        // Try zero-copy SAF FD (/proc/self/fd/<fd>) first when mmap works directly over provider FD
         val pfd = ModelStorageHelper.openReadOnlyFd(appContext, uri)
         if (pfd != null) {
             val fdPath = "/proc/self/fd/${pfd.fd}"
-            val fdResult = runCatching { LlamaBridge.initGenerateModel(fdPath) }
-            if (fdResult.getOrDefault(false)) {
+            if (File(fdPath).canRead()) {
                 activePfd = pfd
-                onModelInitialized(model.id, contextLength)
-                return@withContext EngineLoadResult.Success(
-                    actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = fallbackNotice,
-                )
+                return fdPath
             }
             runCatching { pfd.close() }
         }
 
-        // 2. Provider didn't allow mmap on /proc/self/fd/<fd>: stage once into app-private storage and retry
         onStatusUpdate?.invoke("Staging ${model.displayName} for mmap...")
-        val stagedResult = runCatching {
+        val stagedPath = runCatching {
             ModelStorageHelper.stageModelToPrivateStorage(
                 context = appContext,
                 uri = uri,
@@ -164,46 +202,28 @@ class LlamaCppEngineAdapter(
                     onStatusUpdate?.invoke("Staging ${model.displayName} (${(pct * 100).toInt()}%)...")
                 },
             )
-        }
-        val stagedPath = stagedResult.getOrNull()
-            ?: return@withContext EngineLoadResult.Failure(
-                "Failed to stage GGUF file: ${stagedResult.exceptionOrNull()?.message ?: "IO error"}"
-            )
+        }.getOrNull() ?: return null
 
         onLocalPathStaged?.invoke(model.id, stagedPath)
-
         onStatusUpdate?.invoke("Loading ${model.displayName} (llama.cpp)...")
-        applyBridgeParams(
-            contextLength = contextLength,
-            tuning = tuning,
-            temperature = tuning.temperature,
-            topK = tuning.topK,
-            topP = tuning.topP,
-            maxTokens = tuning.maxGenerateTokens,
-        )
-
-        val retryLoaded = runCatching { LlamaBridge.initGenerateModel(stagedPath) }
-        if (retryLoaded.getOrDefault(false)) {
-            onModelInitialized(model.id, contextLength)
-            return@withContext EngineLoadResult.Success(
-                actualBackend = HardwareBackend.CPU,
-                fallbackNotice = fallbackNotice
-                    ?: "Staged ${model.displayName} locally for mmap after provider FD fallback.",
-            )
-        }
-
-        val err = retryLoaded.exceptionOrNull()?.message
-            ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Ensure free RAM is sufficient or reduce n_ctx in Tuning."
-        EngineLoadResult.Failure(err)
+        return stagedPath
     }
 
-    private fun onModelInitialized(modelId: Long, contextLength: Int) {
+    private fun onModelInitialized(
+        modelId: Long,
+        contextLength: Int,
+        attachLegacySession: Boolean,
+    ) {
         isModelLoaded.set(true)
         loadedContextLength = contextLength
         loadedModelId = modelId
         activeBackend = HardwareBackend.CPU
         sessionSnapshot = null
-        activeSession = runCatching { LlamaBridge.createSession("loom-chat") }.getOrNull()
+        activeSession = if (attachLegacySession) {
+            runCatching { LlamaBridge.createSession("loom-chat") }.getOrNull()
+        } else {
+            null
+        }
     }
 
     override fun generateStream(
@@ -221,6 +241,7 @@ class LlamaCppEngineAdapter(
         val tokenChannel = Channel<String>(Channel.UNLIMITED)
         val errorRef = AtomicReference<String?>(null)
         isGenerating.set(true)
+        lastTurnBenchmark.set(null)
 
         val effectiveUserPrompt = if (loreContext.isNotBlank()) {
             "[Active Lore Context]\n$loreContext\n\n$userPrompt"
@@ -228,43 +249,17 @@ class LlamaCppEngineAdapter(
             userPrompt
         }
 
-        // Launch blocking JNI generation strictly on the native worker thread while channelFlow collects
-        // on Dispatchers.Default so tokens arrive immediately without waiting for generation completion.
+        val effectiveSystemInstruction = buildEffectiveSystemInstruction(
+            base = systemInstruction,
+            enableThinkingMode = tuning.enableThinkingMode,
+        )
+
         val generationJob = launch(dispatcher) {
             val boost = hintHelper.beginForCurrentThread()
             val rawReply = StringBuilder()
             var generatedCleanly = false
 
-            val streamCallback = object : GenStream {
-                override fun onDelta(delta: String) {
-                    if (delta.isNotEmpty()) {
-                        rawReply.append(delta)
-                        tokenChannel.trySend(delta)
-                    }
-                }
-
-                override fun onComplete() {
-                    generatedCleanly = true
-                    tokenChannel.close()
-                }
-
-                override fun onError(message: String) {
-                    errorRef.compareAndSet(null, message)
-                    tokenChannel.close()
-                }
-            }
-
             try {
-                applyBridgeParams(
-                    contextLength = loadedContextLength,
-                    tuning = tuning,
-                    temperature = tuning.temperature,
-                    topK = tuning.topK,
-                    topP = tuning.topP,
-                    maxTokens = tuning.maxGenerateTokens,
-                )
-
-                val session = activeSession
                 val prev = sessionSnapshot
                 val currentModelId = loadedModelId
                 val replyBudget = tuning.maxGenerateTokens.coerceAtLeast(128)
@@ -274,21 +269,24 @@ class LlamaCppEngineAdapter(
                 var candidateFullTranscript: String? = null
                 var usedIncrementalContinuation = false
 
-                if (session != null &&
+                val canReuseSession = (useKleidiaiRuntime || activeSession != null) &&
                     prev != null &&
                     conversationId != null &&
                     currentModelId != null &&
                     prev.conversationId == conversationId &&
                     prev.modelId == currentModelId &&
-                    prev.systemInstruction == systemInstruction &&
+                    prev.systemInstruction == effectiveSystemInstruction &&
+                    prev.enableThinkingMode == tuning.enableThinkingMode &&
                     history.size == prev.expectedNextHistorySize &&
                     history.lastOrNull()?.content?.trim() == prev.lastReplyRaw.trim() &&
                     (prev.approxTokenCount + estDeltaTokens + replyBudget) < loadedContextLength
-                ) {
+
+                if (canReuseSession && prev != null) {
                     val fullWithContinuation = formatChatPrompt(
                         history = prev.recordedTurns,
                         userPrompt = effectiveUserPrompt,
-                        systemInstruction = systemInstruction,
+                        systemInstruction = effectiveSystemInstruction,
+                        enableThinking = tuning.enableThinkingMode,
                         capHistory = false,
                     )
                     val delta = LlamaPromptContinuationHelper.extractIncrementalDelta(
@@ -305,30 +303,113 @@ class LlamaCppEngineAdapter(
                 val sentPrompt = if (usedIncrementalContinuation && continuationDelta != null) {
                     continuationDelta
                 } else {
-                    session?.let { runCatching { it.reset() } }
+                    if (useKleidiaiRuntime) {
+                        LoomKleidiaiBridge.nativeResetKv()
+                    } else {
+                        activeSession?.let { runCatching { it.reset() } }
+                    }
                     sessionSnapshot = null
                     val freshHistory = history.takeLast(8)
                     val freshPrompt = formatChatPrompt(
                         history = freshHistory,
                         userPrompt = effectiveUserPrompt,
-                        systemInstruction = systemInstruction,
+                        systemInstruction = effectiveSystemInstruction,
+                        enableThinking = tuning.enableThinkingMode,
                         capHistory = false,
                     )
                     candidateFullTranscript = freshPrompt
                     freshPrompt
                 }
 
-                if (session != null) {
-                    session.stream(sentPrompt, streamCallback)
+                if (useKleidiaiRuntime) {
+                    val kleidiaiCallback = object : LoomKleidiaiBridge.StreamCallback {
+                        override fun onDelta(delta: String) {
+                            if (delta.isNotEmpty()) {
+                                rawReply.append(delta)
+                                tokenChannel.trySend(delta)
+                            }
+                        }
+
+                        override fun onBenchmark(
+                            ttftMs: Long,
+                            decodeCount: Int,
+                            decodeTps: Double,
+                            prefillCount: Int,
+                            prefillTps: Double,
+                        ) {
+                            lastTurnBenchmark.set(
+                                EngineTurnBenchmark(
+                                    decodeTokensPerSecond = decodeTps,
+                                    timeToFirstTokenMs = ttftMs,
+                                    decodeTokenCount = decodeCount,
+                                    prefillTokensPerSecond = prefillTps,
+                                    prefillTokenCount = prefillCount,
+                                )
+                            )
+                        }
+
+                        override fun onComplete() {
+                            generatedCleanly = true
+                            tokenChannel.close()
+                        }
+
+                        override fun onError(message: String) {
+                            errorRef.compareAndSet(null, message)
+                            tokenChannel.close()
+                        }
+                    }
+
+                    LoomKleidiaiBridge.nativeGenerateStream(
+                        prompt = sentPrompt,
+                        resetKv = !usedIncrementalContinuation,
+                        temperature = tuning.temperature,
+                        topK = tuning.topK.coerceAtLeast(1),
+                        topP = tuning.topP.coerceIn(0.05f, 1.0f),
+                        repeatPenalty = tuning.repetitionPenalty.coerceIn(1.0f, 2.0f),
+                        maxTokens = tuning.maxGenerateTokens.coerceAtLeast(32),
+                        nThreads = tuning.cpuThreads.coerceIn(1, 12),
+                        callback = kleidiaiCallback,
+                    )
                 } else {
-                    LlamaBridge.generateStream(sentPrompt, streamCallback)
+                    applyLegacyBridgeParams(
+                        contextLength = loadedContextLength,
+                        tuning = tuning,
+                        temperature = tuning.temperature,
+                        topK = tuning.topK,
+                        topP = tuning.topP,
+                        repetitionPenalty = tuning.repetitionPenalty,
+                        maxTokens = tuning.maxGenerateTokens,
+                    )
+                    val streamCallback = object : GenStream {
+                        override fun onDelta(delta: String) {
+                            if (delta.isNotEmpty()) {
+                                rawReply.append(delta)
+                                tokenChannel.trySend(delta)
+                            }
+                        }
+
+                        override fun onComplete() {
+                            generatedCleanly = true
+                            tokenChannel.close()
+                        }
+
+                        override fun onError(message: String) {
+                            errorRef.compareAndSet(null, message)
+                            tokenChannel.close()
+                        }
+                    }
+                    val session = activeSession
+                    if (session != null) {
+                        session.stream(sentPrompt, streamCallback)
+                    } else {
+                        LlamaBridge.generateStream(sentPrompt, streamCallback)
+                    }
                 }
 
                 val replyText = rawReply.toString()
                 if (generatedCleanly &&
                     errorRef.get().isNullOrBlank() &&
                     replyText.isNotEmpty() &&
-                    session != null &&
                     conversationId != null &&
                     currentModelId != null &&
                     candidateFullTranscript != null
@@ -346,7 +427,8 @@ class LlamaCppEngineAdapter(
                     sessionSnapshot = SessionSnapshot(
                         conversationId = conversationId,
                         modelId = currentModelId,
-                        systemInstruction = systemInstruction,
+                        systemInstruction = effectiveSystemInstruction,
+                        enableThinkingMode = tuning.enableThinkingMode,
                         lastFormattedPrompt = candidateFullTranscript,
                         lastReplyRaw = replyText,
                         recordedTurns = baseTurns +
@@ -356,7 +438,11 @@ class LlamaCppEngineAdapter(
                         approxTokenCount = baseTokens + (sentPrompt.length / 3) + (replyText.length / 3) + 8,
                     )
                 } else if (!generatedCleanly || !errorRef.get().isNullOrBlank()) {
-                    session?.let { runCatching { it.reset() } }
+                    if (useKleidiaiRuntime) {
+                        runCatching { LoomKleidiaiBridge.nativeResetKv() }
+                    } else {
+                        activeSession?.let { runCatching { it.reset() } }
+                    }
                     sessionSnapshot = null
                 }
             } finally {
@@ -401,53 +487,109 @@ class LlamaCppEngineAdapter(
         }
 
         isGenerating.set(true)
-        activeSession?.let { runCatching { it.reset() } }
         sessionSnapshot = null
-
         val boost = hintHelper.beginForCurrentThread()
         val output = StringBuilder()
         val errorRef = AtomicReference<String?>(null)
 
-        val formattedPrompt = formatChatPrompt(emptyList(), prompt, systemInstruction, capHistory = false)
-        applyBridgeParams(
-            contextLength = loadedContextLength,
-            tuning = tuning,
-            temperature = 0.2f,
-            topK = 20,
-            topP = 0.85f,
-            maxTokens = maxTokens,
+        val formattedPrompt = formatChatPrompt(
+            history = emptyList(),
+            userPrompt = prompt,
+            systemInstruction = buildEffectiveSystemInstruction(systemInstruction, enableThinkingMode = false),
+            enableThinking = false,
+            capHistory = false,
         )
 
-        val callback = object : GenStream {
-            override fun onDelta(delta: String) {
-                output.append(delta)
-            }
-
-            override fun onComplete() = Unit
-
-            override fun onError(message: String) {
-                errorRef.compareAndSet(null, message)
-            }
-        }
-
         try {
-            LlamaBridge.generateStream(formattedPrompt, callback)
+            if (useKleidiaiRuntime) {
+                LoomKleidiaiBridge.nativeResetKv()
+                LoomKleidiaiBridge.nativeGenerateStream(
+                    prompt = formattedPrompt,
+                    resetKv = true,
+                    temperature = 0.2f,
+                    topK = 20,
+                    topP = 0.85f,
+                    repeatPenalty = 1.08f,
+                    maxTokens = maxTokens,
+                    nThreads = tuning.cpuThreads.coerceIn(1, 12),
+                    callback = object : LoomKleidiaiBridge.StreamCallback {
+                        override fun onDelta(delta: String) {
+                            output.append(delta)
+                        }
+
+                        override fun onBenchmark(
+                            ttftMs: Long,
+                            decodeCount: Int,
+                            decodeTps: Double,
+                            prefillCount: Int,
+                            prefillTps: Double,
+                        ) = Unit
+
+                        override fun onComplete() = Unit
+
+                        override fun onError(message: String) {
+                            errorRef.compareAndSet(null, message)
+                        }
+                    },
+                )
+            } else {
+                activeSession?.let { runCatching { it.reset() } }
+                applyLegacyBridgeParams(
+                    contextLength = loadedContextLength,
+                    tuning = tuning,
+                    temperature = 0.2f,
+                    topK = 20,
+                    topP = 0.85f,
+                    repetitionPenalty = 1.08f,
+                    maxTokens = maxTokens,
+                )
+                LlamaBridge.generateStream(
+                    formattedPrompt,
+                    object : GenStream {
+                        override fun onDelta(delta: String) {
+                            output.append(delta)
+                        }
+
+                        override fun onComplete() = Unit
+
+                        override fun onError(message: String) {
+                            errorRef.compareAndSet(null, message)
+                        }
+                    },
+                )
+            }
+
             errorRef.get()?.takeIf { it.isNotBlank() }?.let { err ->
                 if (output.isEmpty()) throw IllegalStateException(err)
             }
-            output.toString()
+            ThoughtParser.stripThinkingTags(output.toString())
         } finally {
             runCatching { boost.close() }
             isGenerating.set(false)
         }
     }
 
-    private fun applyBridgeParams(
+    private fun buildEffectiveSystemInstruction(
+        base: String,
+        enableThinkingMode: Boolean,
+    ): String {
+        if (enableThinkingMode) return base
+        return buildString {
+            if (base.isNotBlank()) {
+                append(base.trim())
+                append('\n')
+            }
+            append("/no_think Respond directly without emitting <think> reasoning tags.")
+        }
+    }
+
+    private fun applyLegacyBridgeParams(
         contextLength: Int,
         tuning: InferenceTuningConfig,
         temperature: Float,
         topK: Int,
         topP: Float,
+        repetitionPenalty: Float,
         maxTokens: Int,
     ) {
         LlamaBridge.updateGenerateParams(
@@ -455,10 +597,10 @@ class LlamaCppEngineAdapter(
             maxTokens.coerceAtLeast(32),
             topP.coerceIn(0.05f, 1.0f),
             topK.coerceAtLeast(1),
-            1.1f,
+            repetitionPenalty.coerceIn(1.0f, 2.0f),
             contextLength.coerceAtLeast(256),
-            tuning.cpuThreads.coerceIn(1, 8),
-            tuning.useMmap,
+            tuning.cpuThreads.coerceIn(1, 12),
+            true,
             true,
             minOf(512, contextLength.coerceAtLeast(64)),
             0,
@@ -469,6 +611,7 @@ class LlamaCppEngineAdapter(
         history: List<ChatTurn>,
         userPrompt: String,
         systemInstruction: String,
+        enableThinking: Boolean,
         capHistory: Boolean = true,
     ): String {
         val turnsToUse = if (capHistory) history.takeLast(8) else history
@@ -487,9 +630,20 @@ class LlamaCppEngineAdapter(
             add("user" to userPrompt)
         }
 
-        val templated = runCatching {
-            LlamaBridge.applyChatTemplate(pairs, true)
-        }.getOrNull()
+        val templated = if (useKleidiaiRuntime) {
+            runCatching {
+                LoomKleidiaiBridge.nativeFormatChatPrompt(
+                    roles = pairs.map { it.first }.toTypedArray(),
+                    contents = pairs.map { it.second }.toTypedArray(),
+                    addGenerationPrompt = true,
+                    enableThinking = enableThinking,
+                )
+            }.getOrNull()
+        } else {
+            runCatching {
+                LlamaBridge.applyChatTemplate(pairs, true)
+            }.getOrNull()
+        }
 
         if (!templated.isNullOrBlank()) return templated
 
@@ -508,9 +662,24 @@ class LlamaCppEngineAdapter(
         }
     }
 
+    override suspend fun resetConversationCache() {
+        withContext(dispatcher) {
+            sessionSnapshot = null
+            if (useKleidiaiRuntime) {
+                runCatching { LoomKleidiaiBridge.nativeResetKv() }
+            } else {
+                runCatching { activeSession?.reset() }
+            }
+        }
+    }
+
     private fun cancelActiveNative() {
-        runCatching { activeSession?.cancel() }
-        runCatching { LlamaBridge.nativeCancelGenerate() }
+        if (useKleidiaiRuntime) {
+            runCatching { LoomKleidiaiBridge.nativeCancel() }
+        } else {
+            runCatching { activeSession?.cancel() }
+            runCatching { LlamaBridge.nativeCancelGenerate() }
+        }
     }
 
     override suspend fun cancelGeneration() {
@@ -533,8 +702,13 @@ class LlamaCppEngineAdapter(
         runCatching { activeSession?.close() }
         activeSession = null
         if (isModelLoaded.get()) {
-            runCatching { LlamaBridge.shutdown() }
+            if (useKleidiaiRuntime) {
+                runCatching { LoomKleidiaiBridge.nativeRelease() }
+            } else {
+                runCatching { LlamaBridge.shutdown() }
+            }
         }
+        useKleidiaiRuntime = false
         runCatching { activePfd?.close() }
         activePfd = null
         isModelLoaded.set(false)

@@ -23,8 +23,12 @@ import com.example.llm.ActiveModelState
 import com.example.llm.ChatTurn
 import com.example.llm.EngineLoadResult
 import com.example.llm.InferenceCoordinator
+import com.example.llm.LiteRtGpuEnvironment
 import com.example.llm.LorebookEngineHelper
 import com.example.llm.ModelStorageHelper
+import com.example.llm.StreamPacerHelper
+import com.example.llm.TelemetryHelper
+import com.example.llm.ThoughtParser
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,6 +59,7 @@ data class ChatUiState(
     val importFileName: String = "",
     val isUpdatingLorebook: Boolean = false,
     val activeLoreMatchCount: Int = 0,
+    val shaderCacheSizeBytes: Long = 0L,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -70,7 +75,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     )
     private val coordinator = InferenceCoordinator(application, repository)
 
-    // Bounded IO scope used solely for clean shutdown / ON_STOP one-shot flush
     private val lifecycleFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _uiState = MutableStateFlow(ChatUiState())
@@ -111,6 +115,33 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        // Keep cache strictly scoped to compiled shader/weight files that accelerate inference
+        viewModelScope.launch(Dispatchers.IO) {
+            ModelStorageHelper.pruneNonInferenceTempCaches(application)
+            refreshShaderCacheSize()
+        }
+    }
+
+    fun refreshShaderCacheSize() {
+        val bytes = ModelStorageHelper.getInferenceCacheSizeBytes(getApplication())
+        _uiState.update { it.copy(shaderCacheSizeBytes = bytes) }
+    }
+
+    fun clearShaderCache() {
+        viewModelScope.launch {
+            val reclaimed = ModelStorageHelper.clearInferenceCache(
+                context = getApplication(),
+                includeShaderCache = true,
+            )
+            refreshShaderCacheSize()
+            _snackbarEvents.tryEmit(
+                if (reclaimed > 0L) {
+                    "Cleared ${TelemetryHelper.formatBytes(reclaimed)} of shader cache."
+                } else {
+                    "Inference shader cache is already empty."
+                }
+            )
+        }
     }
 
     fun startNewChat() {
@@ -149,7 +180,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 ModelFormat.GGUF -> InferenceEngineType.LLAMA_CPP
             }
             val defaultBackend = when (defaultEngine) {
-                InferenceEngineType.LITERT_LM -> if (com.example.llm.LiteRtGpuEnvironment.isEmulator()) {
+                InferenceEngineType.LITERT_LM -> if (LiteRtGpuEnvironment.isEmulator()) {
                     HardwareBackend.CPU
                 } else {
                     HardwareBackend.GPU
@@ -206,10 +237,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Allows changing engine (LiteRT-LM / llama.cpp) and accelerator (GPU / CPU)
-     * BEFORE loading a model. If the model is currently loaded, unloads it first.
-     */
     fun configureModelPreLoad(
         model: ImportedModelEntity,
         engine: InferenceEngineType,
@@ -252,10 +279,12 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 contextLength = tuningConfig.value.chatContextLength,
                 tuning = tuningConfig.value,
             )
+            refreshShaderCacheSize()
             when (result) {
                 is EngineLoadResult.Success -> {
+                    val detail = modelState.value.runtimeDetail?.let { " ($it)" }.orEmpty()
                     val notice = result.fallbackNotice
-                        ?: "Loaded ${refreshed.displayName} (${refreshed.preferredEngine.displayName} · ${result.actualBackend.name})"
+                        ?: "Loaded ${refreshed.displayName} (${refreshed.preferredEngine.displayName}$detail · ${result.actualBackend.name})"
                     _snackbarEvents.tryEmit(notice)
                 }
                 is EngineLoadResult.Failure -> {
@@ -263,6 +292,11 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+    }
+
+    fun reloadActiveModelIfResident() {
+        val resident = modelState.value.loadedModel ?: return
+        loadChatModel(resident)
     }
 
     fun unloadActiveModel() {
@@ -289,7 +323,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         val text = rawText.trim()
         if (text.isEmpty() || _uiState.value.isGenerating) return
 
-        // Direct explicit Lorebook command interception
         if (text.equals("/lore update", ignoreCase = true) ||
             text.equals("update lorebook", ignoreCase = true) ||
             text.equals("update the lorebook", ignoreCase = true)
@@ -312,7 +345,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 repository.updateConversationTitle(convId, text.take(42))
             }
 
-            // Ensure Chat Model is loaded (transparently reloads if swapped out for Lorebook)
             val ensureResult = coordinator.ensureChatModelLoaded(tuning)
             if (ensureResult is EngineLoadResult.Failure) {
                 _snackbarEvents.tryEmit(ensureResult.errorMessage)
@@ -323,77 +355,152 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
             }
 
             repository.addMessage(convId, MessageRole.USER, text)
-
-            // Assemble keyword-matched Lorebook context within strict token budget
-            val loreEntries = repository.getEnabledLorebookEntries(convId)
-            val matchedLore = LorebookEngineHelper.buildMatchingLoreContext(
-                entries = loreEntries,
-                recentMessages = existingMessages,
-                currentUserPrompt = text,
-                tokenBudget = tuning.lorebookTokenBudget,
-            )
-            val matchedLines = if (matchedLore.isBlank()) 0 else matchedLore.lines().size - 1
             val historyTurns = existingMessages.map { ChatTurn(it.role, it.content) }
 
-            _uiState.update {
-                it.copy(
-                    isGenerating = true,
-                    streamingContent = "",
-                    activeLoreMatchCount = matchedLines.coerceAtLeast(0),
-                )
+            streamAndPersistReply(
+                convId = convId,
+                userPrompt = text,
+                historyMessages = existingMessages,
+                historyTurns = historyTurns,
+                tuning = tuning,
+            )
+        }
+    }
+
+    fun editUserMessageAndRegenerate(messageId: Long, rawNewContent: String) {
+        val newText = rawNewContent.trim()
+        if (newText.isEmpty() || _uiState.value.isGenerating) return
+        val convId = _uiState.value.activeConversationId ?: return
+
+        generationJob = viewModelScope.launch {
+            val tuning = tuningConfig.value
+            val ensureResult = coordinator.ensureChatModelLoaded(tuning)
+            if (ensureResult is EngineLoadResult.Failure) {
+                _snackbarEvents.tryEmit(ensureResult.errorMessage)
+                return@launch
+            }
+            if (ensureResult is EngineLoadResult.Success && ensureResult.fallbackNotice != null) {
+                _snackbarEvents.tryEmit(ensureResult.fallbackNotice)
             }
 
-            val replyBuffer = StringBuilder()
-            var errorMsg: String? = null
-            try {
-                coordinator.streamChatReply(
-                    history = historyTurns,
-                    userPrompt = text,
-                    systemInstruction = tuning.systemPrompt,
-                    tuning = tuning,
-                    conversationId = convId,
-                    loreContext = matchedLore,
-                ).collect { chunk ->
-                    replyBuffer.append(chunk)
-                    _uiState.update { it.copy(streamingContent = replyBuffer.toString()) }
+            // Reset native KV cache before truncating & re-evaluating edited history
+            coordinator.resetActiveConversationCache()
+
+            val edited = repository.editUserMessageAndTruncateAfter(
+                conversationId = convId,
+                messageId = messageId,
+                newContent = newText,
+            )
+            if (!edited) {
+                _snackbarEvents.tryEmit("Unable to edit selected message.")
+                return@launch
+            }
+
+            val remaining = repository.getMessagesSnapshot(convId)
+            val historyBeforeEdited = remaining.filter { it.id != messageId }
+            val historyTurns = historyBeforeEdited.map { ChatTurn(it.role, it.content) }
+
+            streamAndPersistReply(
+                convId = convId,
+                userPrompt = newText,
+                historyMessages = historyBeforeEdited,
+                historyTurns = historyTurns,
+                tuning = tuning,
+            )
+        }
+    }
+
+    private suspend fun streamAndPersistReply(
+        convId: Long,
+        userPrompt: String,
+        historyMessages: List<ChatMessageEntity>,
+        historyTurns: List<ChatTurn>,
+        tuning: InferenceTuningConfig,
+    ) {
+        val loreEntries = repository.getEnabledLorebookEntries(convId)
+        val matchedLore = LorebookEngineHelper.buildMatchingLoreContext(
+            entries = loreEntries,
+            recentMessages = historyMessages,
+            currentUserPrompt = userPrompt,
+            tokenBudget = tuning.lorebookTokenBudget,
+        )
+        val matchedLines = if (matchedLore.isBlank()) 0 else matchedLore.lines().size - 1
+
+        _uiState.update {
+            it.copy(
+                isGenerating = true,
+                streamingContent = "",
+                activeLoreMatchCount = matchedLines.coerceAtLeast(0),
+            )
+        }
+
+        val replyBuffer = StringBuilder()
+        var errorMsg: String? = null
+        try {
+            val rawStream = coordinator.streamChatReply(
+                history = historyTurns,
+                userPrompt = userPrompt,
+                systemInstruction = tuning.systemPrompt,
+                tuning = tuning,
+                conversationId = convId,
+                loreContext = matchedLore,
+            )
+            val pacedStream = StreamPacerHelper.pace(
+                upstream = rawStream,
+                enabled = tuning.enableBufferedStreaming,
+                paceTokensPerSec = tuning.streamingPaceTokensPerSec,
+                isUnthrottled = tuning.isStreamingPaceUnthrottled,
+            )
+            pacedStream.collect { chunk ->
+                replyBuffer.append(chunk)
+                val visibleNow = if (tuning.enableThinkingMode) {
+                    replyBuffer.toString()
+                } else {
+                    ThoughtParser.stripThinkingTags(replyBuffer.toString())
                 }
-            } catch (_: CancellationException) {
-                // User stopped generation cleanly
-            } catch (e: Exception) {
-                errorMsg = e.message ?: "Inference error."
-            } finally {
-                _uiState.update { it.copy(isGenerating = false, streamingContent = "") }
+                _uiState.update { it.copy(streamingContent = visibleNow) }
             }
+        } catch (_: CancellationException) {
+            // Cleanly stop & persist whatever partial output arrived
+        } catch (e: Exception) {
+            errorMsg = e.message ?: "Inference error."
+        } finally {
+            _uiState.update { it.copy(isGenerating = false, streamingContent = "") }
+        }
 
-            if (errorMsg != null) {
-                _snackbarEvents.tryEmit(errorMsg)
-            }
+        if (errorMsg != null) {
+            _snackbarEvents.tryEmit(errorMsg)
+        }
 
-            val finalReply = replyBuffer.toString().trim()
-            if (finalReply.isNotEmpty()) {
-                val stats = telemetry.value
-                repository.addMessage(
+        val rawFinal = replyBuffer.toString().trim()
+        val persistedReply = if (tuning.enableThinkingMode) {
+            rawFinal
+        } else {
+            ThoughtParser.stripThinkingTags(rawFinal)
+        }
+        if (persistedReply.isNotEmpty()) {
+            val stats = telemetry.value
+            repository.addMessage(
+                conversationId = convId,
+                role = MessageRole.ASSISTANT,
+                content = persistedReply,
+                tokensPerSecond = stats.tokensPerSecond,
+                timeToFirstTokenMs = stats.timeToFirstTokenMs,
+                engineLabel = stats.engineLabel,
+            )
+            repository.incrementTurnCount(convId)
+
+            val updatedConv = repository.getConversation(convId)
+            val shouldAutoLore = LorebookEngineHelper.isExplicitLoreUpdateCommand(userPrompt) ||
+                (updatedConv != null &&
+                    tuning.lorebookAutoIntervalN > 0 &&
+                    updatedConv.turnsSinceLastLoreUpdate >= tuning.lorebookAutoIntervalN)
+
+            if (shouldAutoLore && repository.getActiveModelForRole(ModelRole.LOREBOOK) != null) {
+                runLorebookUpdateInternal(
                     conversationId = convId,
-                    role = MessageRole.ASSISTANT,
-                    content = finalReply,
-                    tokensPerSecond = stats.tokensPerSecond,
-                    timeToFirstTokenMs = stats.timeToFirstTokenMs,
-                    engineLabel = stats.engineLabel,
+                    keepChatModelUnloadedAfter = false,
                 )
-                repository.incrementTurnCount(convId)
-
-                val updatedConv = repository.getConversation(convId)
-                val shouldAutoLore = LorebookEngineHelper.isExplicitLoreUpdateCommand(text) ||
-                    (updatedConv != null &&
-                        tuning.lorebookAutoIntervalN > 0 &&
-                        updatedConv.turnsSinceLastLoreUpdate >= tuning.lorebookAutoIntervalN)
-
-                if (shouldAutoLore && repository.getActiveModelForRole(ModelRole.LOREBOOK) != null) {
-                    runLorebookUpdateInternal(
-                        conversationId = convId,
-                        keepChatModelUnloadedAfter = false,
-                    )
-                }
             }
         }
     }
@@ -448,11 +555,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    /**
-     * Event-driven ON_STOP handler: zero persistent background services.
-     * If dirty turns exist and a dedicated Lorebook model is configured, performs one
-     * bounded swap-execute-release pass and leaves 0 MB of model RAM allocated.
-     */
     fun onAppBackgroundedOrClosing() {
         if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook) return
         val tuning = tuningConfig.value
@@ -507,8 +609,17 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateTuning(transform: (InferenceTuningConfig) -> InferenceTuningConfig) {
+        val prevKleidiai = tuningConfig.value.enableKleidiai
         viewModelScope.launch {
             repository.updateTuningConfig(transform)
+            val next = transform(tuningConfig.value)
+            if (prevKleidiai != next.enableKleidiai &&
+                modelState.value.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP
+            ) {
+                _snackbarEvents.tryEmit(
+                    "Reload the active GGUF model to apply the KleidiAI switch."
+                )
+            }
         }
     }
 

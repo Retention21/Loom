@@ -62,6 +62,22 @@ class PocketLmRepository(
         )
     }
 
+    suspend fun editUserMessageAndTruncateAfter(
+        conversationId: Long,
+        messageId: Long,
+        newContent: String,
+    ): Boolean {
+        val target = conversationDao.getMessageById(messageId) ?: return false
+        if (target.conversationId != conversationId) return false
+        conversationDao.updateMessageContent(messageId, newContent)
+        conversationDao.deleteMessagesAfter(
+            conversationId = conversationId,
+            afterCreatedAt = target.createdAt,
+            afterId = target.id,
+        )
+        return true
+    }
+
     suspend fun incrementTurnCount(conversationId: Long) {
         conversationDao.incrementTurnCount(conversationId)
     }
