@@ -40,6 +40,7 @@ import com.example.ui.components.ComposerBar
 import com.example.ui.components.EmptyChatView
 import com.example.ui.components.LorebookSheet
 import com.example.ui.components.ModelAndTuningSheet
+import com.example.ui.components.TechnicalLogsSheet
 import com.example.ui.components.TelemetryStrip
 import kotlinx.coroutines.launch
 
@@ -62,6 +63,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
     var modelSheetTab by rememberSaveable { mutableIntStateOf(0) }
     var showLorebookSheet by rememberSaveable { mutableStateOf(false) }
+    var showTechnicalLogsSheet by rememberSaveable { mutableStateOf(false) }
     var pendingImportRole by remember { mutableStateOf(ModelRole.CHAT) }
 
     val modelPickerLauncher = rememberLauncherForActivityResult(
@@ -78,8 +80,9 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || showModelSheet || showLorebookSheet) {
+    BackHandler(enabled = drawerState.isOpen || showModelSheet || showLorebookSheet || showTechnicalLogsSheet) {
         when {
+            showTechnicalLogsSheet -> showTechnicalLogsSheet = false
             showModelSheet -> showModelSheet = false
             showLorebookSheet -> showLorebookSheet = false
             drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -114,6 +117,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                 onOpenLorebook = {
                     scope.launch { drawerState.close() }
                     showLorebookSheet = true
+                },
+                onOpenTechnicalLogs = {
+                    scope.launch { drawerState.close() }
+                    showTechnicalLogsSheet = true
                 },
             )
         },
@@ -228,6 +235,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             onReloadActiveModel = { viewModel.reloadActiveModelIfResident() },
             onClearShaderCache = { viewModel.clearShaderCache() },
             onRefreshShaderCache = { viewModel.refreshShaderCacheSize() },
+            onOpenTechnicalLogs = { showTechnicalLogsSheet = true },
         )
     }
 
@@ -253,6 +261,12 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             onUpdateBudget = { budget ->
                 viewModel.updateTuning { it.copy(lorebookTokenBudget = budget) }
             },
+        )
+    }
+
+    if (showTechnicalLogsSheet) {
+        TechnicalLogsSheet(
+            onDismiss = { showTechnicalLogsSheet = false },
         )
     }
 }

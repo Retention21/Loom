@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ConversationEntity
@@ -43,6 +45,7 @@ fun AppDrawerContent(
     onOpenModels: () -> Unit,
     onOpenTuning: () -> Unit,
     onOpenLorebook: () -> Unit,
+    onOpenTechnicalLogs: () -> Unit,
 ) {
     ModalDrawerSheet(
         modifier = Modifier.width(300.dp),
@@ -132,6 +135,13 @@ fun AppDrawerContent(
                 icon = { Icon(Icons.Default.Tune, contentDescription = null) },
                 selected = false,
                 onClick = onOpenTuning,
+            )
+            NavigationDrawerItem(
+                label = { Text("Technical Logs") },
+                icon = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
+                selected = false,
+                onClick = onOpenTechnicalLogs,
+                modifier = Modifier.testTag("drawer_technical_logs_item"),
             )
         }
     }

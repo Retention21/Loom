@@ -180,8 +180,20 @@ class LiteRtLmEngineAdapter(
         val cpuThreads = tuning.cpuThreads.coerceIn(1, 8)
         val requestedBackend = model.preferredBackend
 
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "LiteRT-LM",
+            message = "Loading ${model.displayName} (nCtx=$contextLength, backend=${requestedBackend.displayName}, ynnpack=${tuning.enableYnnpack}, halfKv=${tuning.halfKvCache})",
+            details = "Path: $path, AutoThreads=${tuning.litertAutoCpuThreads}, Threads=$cpuThreads, FP16Activations=${tuning.useFp16Activations}",
+        )
+
         // Android emulators lack AHardwareBuffer/OpenCL shared memory in LiteRT-LM's GPU delegate
         if (requestedBackend == HardwareBackend.GPU && LiteRtGpuEnvironment.isEmulator()) {
+            TechnicalLogManager.warn(
+                category = TechnicalLogCategory.NATIVE,
+                tag = "LiteRT-LM",
+                message = "Android Emulator detected: OpenCL GPU delegate unsupported; routing to CPU",
+            )
             val cpuAttempt = initializeCpuWithXnnpackFallback(
                 modelPath = path,
                 contextLength = contextLength,
@@ -194,6 +206,11 @@ class LiteRtLmEngineAdapter(
                 loadedModelId = model.id
                 activeBackend = HardwareBackend.CPU
                 val suffix = if (tuning.enableYnnpack && !cpuAttempt.usedYnnpack) " (XNNPACK fallback)" else ""
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.INFERENCE,
+                    tag = "LiteRT-LM",
+                    message = "Model loaded on CPU (emulator fallback)$suffix",
+                )
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
                     fallbackNotice = "Android Emulator GPU delegate unsupported; running LiteRT-LM on CPU$suffix.",
@@ -202,6 +219,12 @@ class LiteRtLmEngineAdapter(
             val err = cpuAttempt.result.exceptionOrNull()?.message
                 ?: cpuAttempt.ynnpackErrorMessage
                 ?: "Failed to initialize LiteRT-LM CPU engine."
+            TechnicalLogManager.error(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "LiteRT-LM",
+                message = "LiteRT-LM CPU initialization failed on emulator",
+                details = err,
+            )
             return@withContext EngineLoadResult.Failure(err)
         }
 
@@ -223,6 +246,12 @@ class LiteRtLmEngineAdapter(
                 } else {
                     null
                 }
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.INFERENCE,
+                    tag = "LiteRT-LM",
+                    message = "Model loaded on CPU (${if (cpuAttempt.usedYnnpack) "YNNPACK" else "XNNPACK"})",
+                    details = fallbackNotice,
+                )
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
                     fallbackNotice = fallbackNotice,
@@ -250,6 +279,12 @@ class LiteRtLmEngineAdapter(
                     currentContextLength = contextLength
                     loadedModelId = model.id
                     activeBackend = HardwareBackend.GPU
+                    TechnicalLogManager.info(
+                        category = TechnicalLogCategory.NATIVE,
+                        tag = "LiteRT-LM",
+                        message = "CPU lacked kernels; auto-switched to GPU (OpenCL)",
+                        details = "Cause: ${LiteRtGpuEnvironment.shortCause(cpuErr)}",
+                    )
                     return@withContext EngineLoadResult.Success(
                         actualBackend = HardwareBackend.GPU,
                         fallbackNotice = "CPU backend lacks kernels for this model (${LiteRtGpuEnvironment.shortCause(cpuErr)}); automatically switched to GPU (OpenCL).",
@@ -257,6 +292,12 @@ class LiteRtLmEngineAdapter(
                 }
             }
 
+            TechnicalLogManager.error(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "LiteRT-LM",
+                message = "LiteRT-LM CPU engine initialization failed",
+                details = cpuErr,
+            )
             return@withContext EngineLoadResult.Failure(
                 cpuErr ?: "Failed to initialize LiteRT-LM CPU engine."
             )
@@ -283,6 +324,12 @@ class LiteRtLmEngineAdapter(
             } else {
                 null
             }
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "LiteRT-LM",
+                message = "Model loaded successfully on GPU (OpenCL)",
+                details = maliNotice,
+            )
             return@withContext EngineLoadResult.Success(
                 actualBackend = HardwareBackend.GPU,
                 fallbackNotice = maliNotice,
@@ -291,6 +338,12 @@ class LiteRtLmEngineAdapter(
 
         // Automatic fallback from GPU (OpenCL) to CPU (YNNPACK -> XNNPACK) if GPU initialization fails
         val gpuError = firstTry.exceptionOrNull()?.message ?: "GPU initialization failed"
+        TechnicalLogManager.warn(
+            category = TechnicalLogCategory.NATIVE,
+            tag = "LiteRT-LM",
+            message = "GPU (OpenCL) initialization failed; falling back to CPU",
+            details = gpuError,
+        )
         val cpuAttempt = initializeCpuWithXnnpackFallback(
             modelPath = path,
             contextLength = contextLength,
@@ -303,12 +356,24 @@ class LiteRtLmEngineAdapter(
             loadedModelId = model.id
             activeBackend = HardwareBackend.CPU
             val cpuLabel = if (cpuAttempt.usedYnnpack) " (YNNPACK)" else " (XNNPACK)"
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "LiteRT-LM",
+                message = "Loaded on CPU$cpuLabel after GPU failure",
+                details = "Original GPU Error: $gpuError",
+            )
             return@withContext EngineLoadResult.Success(
                 actualBackend = HardwareBackend.CPU,
                 fallbackNotice = "GPU unavailable ($gpuError). Running on CPU$cpuLabel.",
             )
         }
 
+        TechnicalLogManager.error(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "LiteRT-LM",
+            message = "Both GPU and CPU initialization failed for ${model.displayName}",
+            details = "GPU Error: $gpuError\nCPU Error: ${cpuAttempt.result.exceptionOrNull()?.message ?: cpuAttempt.ynnpackErrorMessage}",
+        )
         EngineLoadResult.Failure(gpuError)
     }
 
@@ -507,9 +572,21 @@ class LiteRtLmEngineAdapter(
                 history.size == activeConvTurnCount
 
             val localConversation: Conversation = if (canReuseConversation) {
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.INFERENCE,
+                    tag = "LiteRT-LM",
+                    message = "Reusing existing Conversation cache (turns=$activeConvTurnCount)",
+                    details = "Conversation: $conversationId, Backend: ${activeBackend.name}",
+                )
                 conversation!!
             } else {
                 invalidateConversation()
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.INFERENCE,
+                    tag = "LiteRT-LM",
+                    message = "Creating fresh Conversation (historyTurns=${history.takeLast(8).size}, thinking=${tuning.enableThinkingMode})",
+                    details = "Conversation: $conversationId, Backend: ${activeBackend.name}",
+                )
                 val initialHistory = history.takeLast(8).map { turn ->
                     when (turn.role) {
                         MessageRole.USER -> Message.user(turn.content)
@@ -607,7 +684,15 @@ class LiteRtLmEngineAdapter(
                 runCatching { activeConvForBench.getBenchmarkInfo() }
                     .getOrNull()
                     ?.let(::toEngineTurnBenchmark)
-                    ?.let { lastTurnBenchmark.set(it) }
+                    ?.let { bench ->
+                        lastTurnBenchmark.set(bench)
+                        TechnicalLogManager.info(
+                            category = TechnicalLogCategory.INFERENCE,
+                            tag = "LiteRT-LM",
+                            message = "Turn benchmark: decode=%.1f tok/s (%d toks), TTFT=%d ms, prefill=%.1f tok/s (%d toks)"
+                                .format(Locale.ROOT, bench.decodeTokensPerSecond, bench.decodeTokenCount, bench.timeToFirstTokenMs, bench.prefillTokensPerSecond, bench.prefillTokenCount),
+                        )
+                    }
             }
 
             if (succeeded && conversationId != null) {
@@ -717,6 +802,8 @@ class LiteRtLmEngineAdapter(
     }
 
     private suspend fun releaseInternal() {
+        val prevModelId = loadedModelId
+        val prevBackend = activeBackend
         while (isGenerating.get()) {
             runCatching { conversation?.cancelProcess() }
             delay(50)
@@ -726,6 +813,13 @@ class LiteRtLmEngineAdapter(
         engine = null
         currentModelPath = null
         loadedModelId = null
+        if (prevModelId != null) {
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "LiteRT-LM",
+                message = "Model released (id=$prevModelId, backend=${prevBackend.name})",
+            )
+        }
     }
 
     fun shutdownExecutor() {

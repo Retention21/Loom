@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -115,10 +116,24 @@ class LlamaCppEngineAdapter(
         val effectiveThreads = tuning.cpuThreads.coerceIn(1, 12)
         val nCtxSafe = contextLength.coerceAtLeast(256)
 
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "llama.cpp",
+            message = "Loading ${model.displayName} (nCtx=$nCtxSafe, threads=$effectiveThreads, halfKv=${tuning.halfKvCache}, kleidiai=${tuning.enableKleidiai})",
+            details = "Format=${model.format.label}, Size=${TelemetryHelper.formatBytes(model.fileSizeBytes)}, PreferredBackend=${model.preferredBackend.name}",
+        )
+
         var resolvedPath = resolveGgufReadablePath(model)
-            ?: return@withContext EngineLoadResult.Failure(
-                "Unable to access or verify GGUF header for ${model.displayName}."
-            )
+            ?: run {
+                TechnicalLogManager.error(
+                    category = TechnicalLogCategory.STORAGE,
+                    tag = "Storage",
+                    message = "Unable to access or verify GGUF header for ${model.displayName}",
+                )
+                return@withContext EngineLoadResult.Failure(
+                    "Unable to access or verify GGUF header for ${model.displayName}."
+                )
+            }
 
         var kleidiaiFailureNotice: String? = null
         if (tuning.enableKleidiai) {
@@ -126,11 +141,21 @@ class LlamaCppEngineAdapter(
             if (!bridgeLoaded) {
                 kleidiaiFailureNotice = LoomKleidiaiBridge.lastDiagnosticError
                     ?: "Native KleidiAI library unavailable on this ABI"
+                TechnicalLogManager.warn(
+                    category = TechnicalLogCategory.NATIVE,
+                    tag = "KleidiAI",
+                    message = "KleidiAI requested but native bridge not loaded: $kleidiaiFailureNotice",
+                )
             } else {
                 var rc = attemptNativeLoad(resolvedPath, nCtxSafe, effectiveThreads, useMmap = true, tuning.halfKvCache)
                 if (rc != 0 && resolvedPath.startsWith("/proc/self/fd/")) {
                     // Content-provider FDs on some scoped-storage devices fail direct mmap/reopen;
                     // stage to app-private storage so KleidiAI gets real POSIX mmap.
+                    TechnicalLogManager.warn(
+                        category = TechnicalLogCategory.STORAGE,
+                        tag = "MMAP",
+                        message = "Content-provider FD mmap failed (rc=$rc); staging to private storage for real POSIX mmap",
+                    )
                     runCatching { activePfd?.close() }
                     activePfd = null
                     val stagedPath = stageUriToLocalFile(model)
@@ -141,6 +166,11 @@ class LlamaCppEngineAdapter(
                 }
                 if (rc != 0) {
                     // Retry without mmap in case file/align refuses mmap
+                    TechnicalLogManager.warn(
+                        category = TechnicalLogCategory.STORAGE,
+                        tag = "MMAP",
+                        message = "POSIX mmap failed (rc=$rc); retrying with non-mmap buffered loading",
+                    )
                     rc = attemptNativeLoad(resolvedPath, nCtxSafe, effectiveThreads, useMmap = false, tuning.halfKvCache)
                 }
 
@@ -153,6 +183,12 @@ class LlamaCppEngineAdapter(
                     } else {
                         gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
                     }
+                    TechnicalLogManager.info(
+                        category = TechnicalLogCategory.NATIVE,
+                        tag = "KleidiAI",
+                        message = "Model loaded with custom NDK KleidiAI runtime",
+                        details = "Path: $resolvedPath\nKernels: ${LoomKleidiaiBridge.hasKleidiaiKernels()}\nNotice: $kernelNotice",
+                    )
                     return@withContext EngineLoadResult.Success(
                         actualBackend = HardwareBackend.CPU,
                         fallbackNotice = kernelNotice,
@@ -161,6 +197,12 @@ class LlamaCppEngineAdapter(
 
                 val detail = LoomKleidiaiBridge.lastDiagnosticError ?: "rc=$rc"
                 kleidiaiFailureNotice = "KleidiAI fallback to NEON ($detail)"
+                TechnicalLogManager.warn(
+                    category = TechnicalLogCategory.NATIVE,
+                    tag = "KleidiAI",
+                    message = "KleidiAI loading failed; falling back to legacy NEON",
+                    details = detail,
+                )
                 runCatching { LoomKleidiaiBridge.nativeRelease() }
             }
         }
@@ -180,6 +222,12 @@ class LlamaCppEngineAdapter(
             useKleidiaiRuntime = false
             loadedModelDisplayName = model.displayName
             onModelInitialized(model.id, contextLength, attachLegacySession = true)
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "llama.cpp",
+                message = "Model loaded with legacy NEON bridge",
+                details = "Path: $resolvedPath\nNotice: ${kleidiaiFailureNotice ?: gpuFallbackNotice}",
+            )
             return@withContext EngineLoadResult.Success(
                 actualBackend = HardwareBackend.CPU,
                 fallbackNotice = kleidiaiFailureNotice ?: gpuFallbackNotice,
@@ -189,6 +237,12 @@ class LlamaCppEngineAdapter(
         val err = loaded.exceptionOrNull()?.message
             ?: kleidiaiFailureNotice
             ?: "Failed to initialize llama.cpp context for ${model.displayName} (n_ctx=$contextLength). Ensure free RAM is sufficient or reduce n_ctx in Tuning."
+        TechnicalLogManager.error(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "llama.cpp",
+            message = "All llama.cpp load attempts failed",
+            details = err,
+        )
         EngineLoadResult.Failure(err)
     }
 
@@ -199,6 +253,12 @@ class LlamaCppEngineAdapter(
         useMmap: Boolean,
         halfKvCache: Boolean,
     ): Int {
+        TechnicalLogManager.debug(
+            category = TechnicalLogCategory.NATIVE,
+            tag = "KleidiAI",
+            message = "attemptNativeLoad(useMmap=$useMmap, nCtx=$nCtx, nThreads=$nThreads, halfKv=$halfKvCache)",
+            details = "Path: $path",
+        )
         val result = runCatching {
             LoomKleidiaiBridge.nativeLoadModel(
                 modelPath = path,
@@ -217,12 +277,23 @@ class LlamaCppEngineAdapter(
             LoomKleidiaiBridge.recordError(nativeErr ?: "nativeLoadModel rc=$rc (mmap=$useMmap)")
         } else {
             LoomKleidiaiBridge.clearError()
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.NATIVE,
+                tag = "KleidiAI",
+                message = "nativeLoadModel succeeded cleanly (rc=0, mmap=$useMmap)",
+            )
         }
         return rc
     }
 
     private suspend fun stageUriToLocalFile(model: ImportedModelEntity): String? {
         val uri = Uri.parse(model.uriString)
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.STORAGE,
+            tag = "Storage",
+            message = "Staging ${model.displayName} to app-private storage for POSIX mmap",
+            details = "URI: $uri, Size: ${TelemetryHelper.formatBytes(model.fileSizeBytes)}",
+        )
         onStatusUpdate?.invoke("Staging ${model.displayName} for mmap...")
         val stagedPath = runCatching {
             ModelStorageHelper.stageModelToPrivateStorage(
@@ -234,8 +305,22 @@ class LlamaCppEngineAdapter(
                     onStatusUpdate?.invoke("Staging ${model.displayName} (${(pct * 100).toInt()}%)...")
                 },
             )
-        }.getOrNull() ?: return null
+        }.getOrNull()
 
+        if (stagedPath == null) {
+            TechnicalLogManager.error(
+                category = TechnicalLogCategory.STORAGE,
+                tag = "Storage",
+                message = "Failed to stage ${model.displayName} to private storage",
+            )
+            return null
+        }
+
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.STORAGE,
+            tag = "Storage",
+            message = "Staged ${model.displayName} successfully: $stagedPath",
+        )
         onLocalPathStaged?.invoke(model.id, stagedPath)
         onStatusUpdate?.invoke("Loading ${model.displayName} (KleidiAI)...")
         return stagedPath
@@ -244,11 +329,22 @@ class LlamaCppEngineAdapter(
     private suspend fun resolveGgufReadablePath(model: ImportedModelEntity): String? {
         val existingLocalPath = model.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
         if (existingLocalPath != null) {
-            return if (ModelStorageHelper.verifyGgufFileMagic(existingLocalPath)) existingLocalPath else null
+            val verified = ModelStorageHelper.verifyGgufFileMagic(existingLocalPath)
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.STORAGE,
+                tag = "Storage",
+                message = "Resolved existing local GGUF path (verified=$verified): $existingLocalPath",
+            )
+            return if (verified) existingLocalPath else null
         }
 
         val uri = Uri.parse(model.uriString)
         if (!ModelStorageHelper.verifyGgufUriMagic(appContext, uri)) {
+            TechnicalLogManager.error(
+                category = TechnicalLogCategory.STORAGE,
+                tag = "Storage",
+                message = "GGUF magic header check failed for URI: $uri",
+            )
             return null
         }
 
@@ -258,26 +354,22 @@ class LlamaCppEngineAdapter(
             val fdPath = "/proc/self/fd/${pfd.fd}"
             if (File(fdPath).canRead()) {
                 activePfd = pfd
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.STORAGE,
+                    tag = "MMAP",
+                    message = "Opened zero-copy SAF descriptor: $fdPath (FD ${pfd.fd})",
+                )
                 return fdPath
             }
             runCatching { pfd.close() }
         }
 
-        onStatusUpdate?.invoke("Staging ${model.displayName} for mmap...")
-        val stagedPath = runCatching {
-            ModelStorageHelper.stageModelToPrivateStorage(
-                context = appContext,
-                uri = uri,
-                fileName = model.displayName,
-                totalBytes = model.fileSizeBytes,
-                onProgress = { pct ->
-                    onStatusUpdate?.invoke("Staging ${model.displayName} (${(pct * 100).toInt()}%)...")
-                },
-            )
-        }.getOrNull() ?: return null
-
-        onLocalPathStaged?.invoke(model.id, stagedPath)
-        onStatusUpdate?.invoke("Loading ${model.displayName} (llama.cpp)...")
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.STORAGE,
+            tag = "Storage",
+            message = "Zero-copy FD direct access unavailable; falling back to private staging",
+        )
+        val stagedPath = stageUriToLocalFile(model)
         return stagedPath
     }
 
@@ -373,6 +465,12 @@ class LlamaCppEngineAdapter(
                 }
 
                 val sentPrompt = if (usedIncrementalContinuation && continuationDelta != null) {
+                    TechnicalLogManager.info(
+                        category = TechnicalLogCategory.INFERENCE,
+                        tag = "llama.cpp",
+                        message = "Reusing KV cache session: incremental prompt delta (${continuationDelta.length} chars)",
+                        details = "Conversation: $conversationId, Runtime: ${if (useKleidiaiRuntime) "KleidiAI" else "NEON"}",
+                    )
                     continuationDelta
                 } else {
                     if (useKleidiaiRuntime) {
@@ -388,6 +486,12 @@ class LlamaCppEngineAdapter(
                         systemInstruction = effectiveSystemInstruction,
                         enableThinking = tuning.enableThinkingMode,
                         capHistory = false,
+                    )
+                    TechnicalLogManager.info(
+                        category = TechnicalLogCategory.INFERENCE,
+                        tag = "llama.cpp",
+                        message = "Starting fresh generation (thinking=${tuning.enableThinkingMode}, historyTurns=${freshHistory.size})",
+                        details = "Prompt Length: ${freshPrompt.length} chars, Runtime: ${if (useKleidiaiRuntime) "KleidiAI" else "NEON"}",
                     )
                     candidateFullTranscript = freshPrompt
                     freshPrompt
@@ -417,6 +521,12 @@ class LlamaCppEngineAdapter(
                                     prefillTokensPerSecond = prefillTps,
                                     prefillTokenCount = prefillCount,
                                 )
+                            )
+                            TechnicalLogManager.info(
+                                category = TechnicalLogCategory.INFERENCE,
+                                tag = "llama.cpp",
+                                message = "Turn benchmark: decode=%.1f tok/s (%d toks), TTFT=%d ms, prefill=%.1f tok/s (%d toks)"
+                                    .format(Locale.ROOT, decodeTps, decodeCount, ttftMs, prefillTps, prefillCount),
                             )
                         }
 
@@ -735,12 +845,20 @@ class LlamaCppEngineAdapter(
             }
         }
 
-        return NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
+        val finalPrompt = NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
             prompt = rawPrompt,
             modelDisplayName = loadedModelDisplayName,
             supportsThinkingTemplate = useKleidiaiRuntime && LoomKleidiaiBridge.supportsThinkingTemplate(),
             enableThinking = enableThinking,
         )
+
+        TechnicalLogManager.debug(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "Template",
+            message = "Formatted chat prompt (${finalPrompt.length} chars, embeddedTemplate=${!templated.isNullOrBlank()}, thinkingPrefillEnforced=${finalPrompt != rawPrompt})",
+        )
+
+        return finalPrompt
     }
 
     override suspend fun resetConversationCache() {
@@ -751,6 +869,11 @@ class LlamaCppEngineAdapter(
             } else {
                 runCatching { activeSession?.reset() }
             }
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "llama.cpp",
+                message = "Conversation KV cache reset",
+            )
         }
     }
 
@@ -779,10 +902,13 @@ class LlamaCppEngineAdapter(
     }
 
     private fun releaseInternal() {
+        val wasLoaded = isModelLoaded.get()
+        val prevModelId = loadedModelId
+        val prevRuntime = if (useKleidiaiRuntime) "KleidiAI" else "NEON"
         sessionSnapshot = null
         runCatching { activeSession?.close() }
         activeSession = null
-        if (isModelLoaded.get()) {
+        if (wasLoaded) {
             if (useKleidiaiRuntime) {
                 runCatching { LoomKleidiaiBridge.nativeRelease() }
             } else {
@@ -794,6 +920,14 @@ class LlamaCppEngineAdapter(
         activePfd = null
         isModelLoaded.set(false)
         loadedModelId = null
+
+        if (wasLoaded) {
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.INFERENCE,
+                tag = "llama.cpp",
+                message = "Model released (id=$prevModelId, runtime=$prevRuntime)",
+            )
+        }
     }
 
     fun shutdownExecutor() {

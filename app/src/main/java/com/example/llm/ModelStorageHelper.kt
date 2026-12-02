@@ -106,6 +106,12 @@ object ModelStorageHelper {
         val buffer = ByteArray(1024 * 1024)
         var copied = 0L
 
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.STORAGE,
+            tag = "Storage",
+            message = "Copying model stream to ${destFile.name} (${TelemetryHelper.formatBytes(totalBytes)})",
+        )
+
         try {
             context.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
@@ -122,10 +128,20 @@ object ModelStorageHelper {
                 }
             } ?: error("Unable to open selected model file stream.")
         } catch (t: Throwable) {
+            TechnicalLogManager.error(
+                category = TechnicalLogCategory.STORAGE,
+                tag = "Storage",
+                message = "Failed staging model stream: ${t.message}",
+            )
             runCatching { destFile.delete() }
             throw t
         }
 
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.STORAGE,
+            tag = "Storage",
+            message = "Staging complete: ${destFile.absolutePath} (${TelemetryHelper.formatBytes(copied)})",
+        )
         destFile.absolutePath
     }
 
@@ -154,6 +170,11 @@ object ModelStorageHelper {
                 runCatching { child.deleteRecursively() }
             }
         }
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.STORAGE,
+            tag = "Storage",
+            message = "Inference cache cleared (reclaimed ${TelemetryHelper.formatBytes(reclaimed)}, includeShaders=$includeShaderCache)",
+        )
         reclaimed
     }
 

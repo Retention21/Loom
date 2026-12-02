@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +116,7 @@ fun ModelAndTuningSheet(
     onReloadActiveModel: () -> Unit,
     onClearShaderCache: () -> Unit,
     onRefreshShaderCache: () -> Unit,
+    onOpenTechnicalLogs: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(initialTab) }
@@ -176,6 +178,7 @@ fun ModelAndTuningSheet(
                     onUpdateTuning = onUpdateTuning,
                     onReloadActiveModel = onReloadActiveModel,
                     onClearShaderCache = onClearShaderCache,
+                    onOpenTechnicalLogs = onOpenTechnicalLogs,
                 )
             }
         }
@@ -475,6 +478,7 @@ private fun TuningTabContent(
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
     onReloadActiveModel: () -> Unit,
     onClearShaderCache: () -> Unit,
+    onOpenTechnicalLogs: () -> Unit,
 ) {
     val context = LocalContext.current
     var systemPromptDraft by remember(tuning.systemPrompt) { mutableStateOf(tuning.systemPrompt) }
@@ -1036,6 +1040,21 @@ private fun TuningTabContent(
                     ) {
                         Text("Clear")
                     }
+                }
+
+                FilledTonalButton(
+                    onClick = onOpenTechnicalLogs,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_technical_logs_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Terminal,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Inspect Technical Runtime Logs")
                 }
             }
         }

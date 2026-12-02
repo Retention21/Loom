@@ -32,8 +32,22 @@ object LoomKleidiaiBridge {
                 lastDiagnosticError = runCatching { nativeGetLastError() }.getOrNull()
                     ?.takeIf { it.isNotBlank() }
                     ?: "nativeInitBackend() returned false"
+                TechnicalLogManager.error(
+                    category = TechnicalLogCategory.NATIVE,
+                    tag = "KleidiAI",
+                    message = "nativeInitBackend() returned false",
+                    details = lastDiagnosticError,
+                )
             } else {
                 lastDiagnosticError = null
+                val hasKernels = runCatching { nativeHasKleidiai() }.getOrDefault(false)
+                val sysInfo = runCatching { nativeGetSystemInfo() }.getOrDefault("")
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.NATIVE,
+                    tag = "KleidiAI",
+                    message = "Loaded libloom_kleidiai_jni.so successfully (KLEIDIAI kernels = $hasKernels)",
+                    details = sysInfo.takeIf { it.isNotBlank() },
+                )
             }
             ok
         }
@@ -41,6 +55,12 @@ object LoomKleidiaiBridge {
         if (!loaded && res.isFailure) {
             lastDiagnosticError = res.exceptionOrNull()?.let { "${it::class.simpleName}: ${it.message}" }
                 ?: "Failed to load libloom_kleidiai_jni.so"
+            TechnicalLogManager.error(
+                category = TechnicalLogCategory.NATIVE,
+                tag = "KleidiAI",
+                message = "Failed to load native KleidiAI library",
+                details = lastDiagnosticError,
+            )
         }
         return loaded
     }
@@ -51,6 +71,13 @@ object LoomKleidiaiBridge {
             .distinct()
             .joinToString(" | ")
             .takeIf { it.isNotBlank() }
+        if (lastDiagnosticError != null) {
+            TechnicalLogManager.warn(
+                category = TechnicalLogCategory.NATIVE,
+                tag = "KleidiAI",
+                message = lastDiagnosticError!!,
+            )
+        }
     }
 
     fun clearError() {

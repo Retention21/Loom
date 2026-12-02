@@ -119,7 +119,7 @@ object SocCapabilityDetector {
         val fallbackHw = runCatching { Build.HARDWARE.orEmpty().ifBlank { Build.BOARD.orEmpty() } }.getOrDefault("")
         val socLabel = socModel ?: fallbackHw.ifBlank { "Android SoC" }
 
-        return SocCapabilityProfile(
+        val profile = SocCapabilityProfile(
             socLabel = socLabel,
             archAbi = abis.ifBlank { System.getProperty("os.arch").orEmpty() },
             supportsDotProd = parsed.supportsDotProd,
@@ -131,6 +131,15 @@ object SocCapabilityDetector {
             isEmulator = runCatching { LiteRtGpuEnvironment.isEmulator() }.getOrDefault(false),
             cpuProfile = CpuTopologyHelper.detectedProfile,
         )
+
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.NATIVE,
+            tag = "SoC",
+            message = "Detected ${profile.socLabel} (${profile.archAbi}), ${profile.cpuProfile.bigCoreCount}/${profile.cpuProfile.totalCores} big cores",
+            details = "DotProd=${profile.supportsDotProd}, I8MM=${profile.supportsI8mm}, SVE=${profile.supportsSve}, SME=${profile.supportsSme}, FP16=${profile.supportsFp16}, OldMali=${profile.isOldMaliGpu}",
+        )
+
+        return profile
     }
 
     data class ParsedCpuFeatures(

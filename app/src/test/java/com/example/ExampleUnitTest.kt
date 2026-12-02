@@ -389,4 +389,76 @@ class ExampleUnitTest {
         ).collect { collected.add(it) }
         assertEquals("First second", collected.joinToString(""))
     }
+
+    @Test
+    fun technicalLogManager_recordsAndFiltersByCategoryAndLevel() {
+        com.example.llm.TechnicalLogManager.clear()
+        assertTrue(com.example.llm.TechnicalLogManager.logs.value.isEmpty())
+
+        com.example.llm.TechnicalLogManager.info(
+            category = com.example.llm.TechnicalLogCategory.NATIVE,
+            tag = "KleidiAI",
+            message = "NDK bridge loaded successfully",
+            details = "ABI: arm64-v8a",
+        )
+        com.example.llm.TechnicalLogManager.info(
+            category = com.example.llm.TechnicalLogCategory.INFERENCE,
+            tag = "llama.cpp",
+            message = "Model loaded with custom NDK KleidiAI runtime",
+        )
+        com.example.llm.TechnicalLogManager.warn(
+            category = com.example.llm.TechnicalLogCategory.STORAGE,
+            tag = "MMAP",
+            message = "Zero-copy FD mmap failed; staged to private storage",
+        )
+        com.example.llm.TechnicalLogManager.error(
+            category = com.example.llm.TechnicalLogCategory.NATIVE,
+            tag = "KleidiAI",
+            message = "nativeLoadModel rc=-1",
+            details = "OutOfMemory allocating KV cache",
+        )
+
+        val entries = com.example.llm.TechnicalLogManager.logs.value
+        assertEquals(4, entries.size)
+
+        val nativeEntries = entries.filter { it.category == com.example.llm.TechnicalLogCategory.NATIVE }
+        assertEquals(2, nativeEntries.size)
+
+        val errorEntries = entries.filter { it.level == com.example.llm.TechnicalLogLevel.ERROR }
+        assertEquals(1, errorEntries.size)
+        assertEquals("nativeLoadModel rc=-1", errorEntries[0].message)
+        assertEquals("OutOfMemory allocating KV cache", errorEntries[0].details)
+
+        val plainExportAll = com.example.llm.TechnicalLogManager.exportPlainText(com.example.llm.TechnicalLogCategory.ALL)
+        assertTrue(plainExportAll.contains("=== Loom Technical Runtime Log ==="))
+        assertTrue(plainExportAll.contains("[INF] [KleidiAI] NDK bridge loaded successfully"))
+        assertTrue(plainExportAll.contains("Details: ABI: arm64-v8a"))
+        assertTrue(plainExportAll.contains("[ERR] [KleidiAI] nativeLoadModel rc=-1"))
+
+        val plainExportStorage = com.example.llm.TechnicalLogManager.exportPlainText(com.example.llm.TechnicalLogCategory.STORAGE)
+        assertTrue(plainExportStorage.contains("Zero-copy FD mmap failed"))
+        assertFalse(plainExportStorage.contains("NDK bridge loaded successfully"))
+    }
+
+    @Test
+    fun technicalLogManager_enforcesCapacityLimitAndClears() {
+        com.example.llm.TechnicalLogManager.clear()
+        for (i in 1..550) {
+            com.example.llm.TechnicalLogManager.info(
+                category = com.example.llm.TechnicalLogCategory.INFERENCE,
+                tag = "Test",
+                message = "Log item $i",
+            )
+        }
+
+        val entries = com.example.llm.TechnicalLogManager.logs.value
+        assertEquals(500, entries.size)
+        // Earliest retained entry should be item 51 (1..50 dropped)
+        assertEquals("Log item 51", entries.first().message)
+        assertEquals("Log item 550", entries.last().message)
+
+        com.example.llm.TechnicalLogManager.clear()
+        assertTrue(com.example.llm.TechnicalLogManager.logs.value.isEmpty())
+        assertEquals("No technical log entries recorded.", com.example.llm.TechnicalLogManager.exportPlainText())
+    }
 }

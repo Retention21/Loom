@@ -92,6 +92,13 @@ class InferenceCoordinator(
             )
         }
 
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "Coordinator",
+            message = "Enforcing single-model residency: loading ${model.displayName} (${model.preferredEngine.displayName})",
+            details = "PreferredBackend=${model.preferredBackend.name}, ContextLength=$contextLength",
+        )
+
         // Strict single-model residency: release any currently loaded engine first
         activeAdapter?.release()
         activeAdapter = null
@@ -123,11 +130,22 @@ class InferenceCoordinator(
                     isLoading = false,
                 )
                 refreshRamTelemetry(engineLabelOverride = label)
+                TechnicalLogManager.info(
+                    category = TechnicalLogCategory.INFERENCE,
+                    tag = "Coordinator",
+                    message = "Active model ready: ${latestModel.displayName} on $label",
+                    details = result.fallbackNotice,
+                )
             }
             is EngineLoadResult.Failure -> {
                 activeAdapter = null
                 _modelState.value = ActiveModelState(isLoading = false)
                 refreshRamTelemetry(engineLabelOverride = "No model loaded")
+                TechnicalLogManager.error(
+                    category = TechnicalLogCategory.INFERENCE,
+                    tag = "Coordinator",
+                    message = "Failed to load ${model.displayName}: ${result.errorMessage}",
+                )
             }
         }
         return result
@@ -138,10 +156,16 @@ class InferenceCoordinator(
     }
 
     private suspend fun unloadActiveModelLocked() {
+        val prevName = _modelState.value.loadedModel?.displayName
         activeAdapter?.release()
         activeAdapter = null
         _modelState.value = ActiveModelState(isLoading = false)
         refreshRamTelemetry(engineLabelOverride = "Unloaded · 0 MB model RAM")
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "Coordinator",
+            message = "Unloaded active model ($prevName), 0 MB model RAM pinned",
+        )
     }
 
     suspend fun cancelActiveGeneration() {
@@ -332,6 +356,12 @@ class InferenceCoordinator(
         }
 
         val updates = LorebookEngineHelper.parseLorebookUpdates(rawOutput)
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.INFERENCE,
+            tag = "Lorebook",
+            message = "Lorebook extraction complete: parsed ${updates.size} entries",
+            details = if (updates.isNotEmpty()) updates.joinToString("\n") { "• ${it.title} [${it.keywords}]" } else "No updates emitted",
+        )
         for (item in updates) {
             repository.upsertLorebookByTitle(
                 title = item.title,
