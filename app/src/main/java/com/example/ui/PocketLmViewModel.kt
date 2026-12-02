@@ -333,12 +333,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 tokenBudget = tuning.lorebookTokenBudget,
             )
             val matchedLines = if (matchedLore.isBlank()) 0 else matchedLore.lines().size - 1
-            val combinedSystemPrompt = if (matchedLore.isBlank()) {
-                tuning.systemPrompt
-            } else {
-                "${tuning.systemPrompt}\n\n$matchedLore"
-            }
-
             val historyTurns = existingMessages.map { ChatTurn(it.role, it.content) }
 
             _uiState.update {
@@ -355,9 +349,10 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 coordinator.streamChatReply(
                     history = historyTurns,
                     userPrompt = text,
-                    systemInstruction = combinedSystemPrompt,
+                    systemInstruction = tuning.systemPrompt,
                     tuning = tuning,
                     conversationId = convId,
+                    loreContext = matchedLore,
                 ).collect { chunk ->
                     replyBuffer.append(chunk)
                     _uiState.update { it.copy(streamingContent = replyBuffer.toString()) }

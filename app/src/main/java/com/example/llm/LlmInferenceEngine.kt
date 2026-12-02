@@ -46,6 +46,7 @@ interface LlmInferenceEngine {
         systemInstruction: String,
         tuning: InferenceTuningConfig,
         conversationId: Long? = null,
+        loreContext: String = "",
     ): Flow<String>
 
     suspend fun generateSingleShot(

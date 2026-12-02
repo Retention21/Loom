@@ -156,6 +156,7 @@ class InferenceCoordinator(
         systemInstruction: String,
         tuning: InferenceTuningConfig,
         conversationId: Long? = null,
+        loreContext: String = "",
     ): Flow<String> {
         val adapter = activeAdapter
             ?: throw IllegalStateException("No active inference engine loaded.")
@@ -170,6 +171,7 @@ class InferenceCoordinator(
             systemInstruction = systemInstruction,
             tuning = tuning,
             conversationId = conversationId,
+            loreContext = loreContext,
         )
             .onEach { chunk ->
                 if (chunk.isNotEmpty()) {
@@ -201,12 +203,18 @@ class InferenceCoordinator(
                 val finalTps = nativeBench?.decodeTokensPerSecond?.takeIf { it > 0.0 } ?: fallbackTps
                 val finalTtft = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L } ?: firstTokenMs
                 val finalTokens = nativeBench?.decodeTokenCount?.takeIf { it > 0 } ?: tokenCount
+                val resolvedBackend = adapter.activeBackend
+                val updatedLabel = "${adapter.engineType.displayName} · ${resolvedBackend.name}"
+                if (_modelState.value.activeBackend != resolvedBackend) {
+                    _modelState.update { it.copy(activeBackend = resolvedBackend) }
+                }
                 val ram = TelemetryHelper.sampleRam(appContext)
                 _telemetry.update {
                     it.copy(
                         tokensPerSecond = finalTps,
                         timeToFirstTokenMs = finalTtft,
                         totalTokens = finalTokens,
+                        engineLabel = updatedLabel,
                         appPssMb = ram.appPssMb,
                         systemAvailRamMb = ram.systemAvailableMb,
                     )

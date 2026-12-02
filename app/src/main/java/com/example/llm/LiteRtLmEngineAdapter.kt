@@ -82,6 +82,25 @@ object LiteRtGpuEnvironment {
         val combined = "$lowerHardware $lowerBoard $lowerSocModel"
         return "exynos" in combined || "mali" in combined
     }
+
+    fun isCpuUnimplementedError(message: String?): Boolean {
+        val msg = message?.lowercase(Locale.ROOT).orEmpty()
+        if (msg.isBlank()) return false
+        return msg.contains("unimplemented") ||
+            msg.contains("not implemented") ||
+            msg.contains("litert_compiled_model") ||
+            msg.contains("llm_litert_compiled_model_executor")
+    }
+
+    fun shortCause(message: String?): String {
+        val cleaned = message?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        return when {
+            cleaned.contains("UNIMPLEMENTED", ignoreCase = true) -> "UNIMPLEMENTED op"
+            cleaned.length > 64 -> cleaned.take(61) + "..."
+            cleaned.isNotEmpty() -> cleaned
+            else -> "kernel unsupported"
+        }
+    }
 }
 
 class LiteRtLmEngineAdapter(
@@ -162,84 +181,187 @@ class LiteRtLmEngineAdapter(
 
         // Android emulators lack AHardwareBuffer/OpenCL shared memory in LiteRT-LM's GPU delegate
         if (requestedBackend == HardwareBackend.GPU && LiteRtGpuEnvironment.isEmulator()) {
-            val cpuInit = initializeInternal(
+            val cpuAttempt = initializeCpuWithXnnpackFallback(
                 modelPath = path,
-                backend = HardwareBackend.CPU,
                 contextLength = contextLength,
                 cpuThreads = cpuThreads,
-                autoCpuThreads = tuning.litertAutoCpuThreads,
-                enableYnnpack = tuning.enableYnnpack,
-                halfKvCache = tuning.halfKvCache,
-                useFp16Activations = false,
+                tuning = tuning,
             )
-            if (cpuInit.isSuccess) {
+            if (cpuAttempt.result.isSuccess) {
                 currentModelPath = path
                 currentContextLength = contextLength
                 loadedModelId = model.id
                 activeBackend = HardwareBackend.CPU
+                val suffix = if (tuning.enableYnnpack && !cpuAttempt.usedYnnpack) " (XNNPACK fallback)" else ""
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = "Android Emulator GPU delegate unsupported; running LiteRT-LM on CPU.",
+                    fallbackNotice = "Android Emulator GPU delegate unsupported; running LiteRT-LM on CPU$suffix.",
                 )
             }
-            val err = cpuInit.exceptionOrNull()?.message ?: "Failed to initialize LiteRT-LM CPU engine."
+            val err = cpuAttempt.result.exceptionOrNull()?.message
+                ?: cpuAttempt.ynnpackErrorMessage
+                ?: "Failed to initialize LiteRT-LM CPU engine."
             return@withContext EngineLoadResult.Failure(err)
+        }
+
+        if (requestedBackend == HardwareBackend.CPU) {
+            val cpuAttempt = initializeCpuWithXnnpackFallback(
+                modelPath = path,
+                contextLength = contextLength,
+                cpuThreads = cpuThreads,
+                tuning = tuning,
+            )
+            if (cpuAttempt.result.isSuccess) {
+                currentModelPath = path
+                currentContextLength = contextLength
+                loadedModelId = model.id
+                activeBackend = HardwareBackend.CPU
+                val fallbackNotice = if (tuning.enableYnnpack && !cpuAttempt.usedYnnpack) {
+                    val cause = LiteRtGpuEnvironment.shortCause(cpuAttempt.ynnpackErrorMessage)
+                    "YNNPACK unsupported for this model ($cause); running CPU (XNNPACK)."
+                } else {
+                    null
+                }
+                return@withContext EngineLoadResult.Success(
+                    actualBackend = HardwareBackend.CPU,
+                    fallbackNotice = fallbackNotice,
+                )
+            }
+
+            val cpuErr = cpuAttempt.result.exceptionOrNull()?.message ?: cpuAttempt.ynnpackErrorMessage
+            // If CPU lacks kernels (e.g., UNIMPLEMENTED on LFM3 custom ops), auto-switch to GPU on physical devices
+            if (!LiteRtGpuEnvironment.isEmulator() &&
+                (LiteRtGpuEnvironment.isCpuUnimplementedError(cpuErr) ||
+                    LiteRtGpuEnvironment.isCpuUnimplementedError(cpuAttempt.ynnpackErrorMessage))
+            ) {
+                val gpuRetry = initializeInternal(
+                    modelPath = path,
+                    backend = HardwareBackend.GPU,
+                    contextLength = contextLength,
+                    cpuThreads = cpuThreads,
+                    autoCpuThreads = tuning.litertAutoCpuThreads,
+                    enableYnnpack = false,
+                    halfKvCache = tuning.halfKvCache,
+                    useFp16Activations = tuning.useFp16Activations,
+                )
+                if (gpuRetry.isSuccess) {
+                    currentModelPath = path
+                    currentContextLength = contextLength
+                    loadedModelId = model.id
+                    activeBackend = HardwareBackend.GPU
+                    return@withContext EngineLoadResult.Success(
+                        actualBackend = HardwareBackend.GPU,
+                        fallbackNotice = "CPU backend lacks kernels for this model (${LiteRtGpuEnvironment.shortCause(cpuErr)}); automatically switched to GPU (OpenCL).",
+                    )
+                }
+            }
+
+            return@withContext EngineLoadResult.Failure(
+                cpuErr ?: "Failed to initialize LiteRT-LM CPU engine."
+            )
         }
 
         val firstTry = initializeInternal(
             modelPath = path,
-            backend = requestedBackend,
+            backend = HardwareBackend.GPU,
             contextLength = contextLength,
             cpuThreads = cpuThreads,
             autoCpuThreads = tuning.litertAutoCpuThreads,
-            enableYnnpack = tuning.enableYnnpack,
+            enableYnnpack = false,
             halfKvCache = tuning.halfKvCache,
-            useFp16Activations = requestedBackend == HardwareBackend.GPU && tuning.useFp16Activations,
+            useFp16Activations = tuning.useFp16Activations,
         )
 
         if (firstTry.isSuccess) {
             currentModelPath = path
             currentContextLength = contextLength
             loadedModelId = model.id
-            activeBackend = requestedBackend
-            val maliNotice = if (requestedBackend == HardwareBackend.GPU && LiteRtGpuEnvironment.isOldMaliGpu()) {
+            activeBackend = HardwareBackend.GPU
+            val maliNotice = if (LiteRtGpuEnvironment.isOldMaliGpu()) {
                 "Legacy Mali/Exynos GPU active; if speed is low, switch this model to CPU (YNNPACK)."
             } else {
                 null
             }
             return@withContext EngineLoadResult.Success(
-                actualBackend = requestedBackend,
+                actualBackend = HardwareBackend.GPU,
                 fallbackNotice = maliNotice,
             )
         }
 
-        // Automatic fallback from GPU (OpenCL) to CPU if GPU initialization fails
-        if (requestedBackend == HardwareBackend.GPU) {
-            val gpuError = firstTry.exceptionOrNull()?.message ?: "GPU initialization failed"
-            val cpuRetry = initializeInternal(
-                modelPath = path,
+        // Automatic fallback from GPU (OpenCL) to CPU (YNNPACK -> XNNPACK) if GPU initialization fails
+        val gpuError = firstTry.exceptionOrNull()?.message ?: "GPU initialization failed"
+        val cpuAttempt = initializeCpuWithXnnpackFallback(
+            modelPath = path,
+            contextLength = contextLength,
+            cpuThreads = cpuThreads,
+            tuning = tuning,
+        )
+        if (cpuAttempt.result.isSuccess) {
+            currentModelPath = path
+            currentContextLength = contextLength
+            loadedModelId = model.id
+            activeBackend = HardwareBackend.CPU
+            val cpuLabel = if (cpuAttempt.usedYnnpack) " (YNNPACK)" else " (XNNPACK)"
+            return@withContext EngineLoadResult.Success(
+                actualBackend = HardwareBackend.CPU,
+                fallbackNotice = "GPU unavailable ($gpuError). Running on CPU$cpuLabel.",
+            )
+        }
+
+        EngineLoadResult.Failure(gpuError)
+    }
+
+    private data class CpuInitAttempt(
+        val result: Result<Unit>,
+        val usedYnnpack: Boolean,
+        val ynnpackErrorMessage: String? = null,
+    )
+
+    private fun initializeCpuWithXnnpackFallback(
+        modelPath: String,
+        contextLength: Int,
+        cpuThreads: Int,
+        tuning: InferenceTuningConfig,
+    ): CpuInitAttempt {
+        if (tuning.enableYnnpack) {
+            val ynnResult = initializeInternal(
+                modelPath = modelPath,
                 backend = HardwareBackend.CPU,
                 contextLength = contextLength,
                 cpuThreads = cpuThreads,
                 autoCpuThreads = tuning.litertAutoCpuThreads,
-                enableYnnpack = tuning.enableYnnpack,
+                enableYnnpack = true,
                 halfKvCache = tuning.halfKvCache,
                 useFp16Activations = false,
             )
-            if (cpuRetry.isSuccess) {
-                currentModelPath = path
-                currentContextLength = contextLength
-                loadedModelId = model.id
-                activeBackend = HardwareBackend.CPU
-                return@withContext EngineLoadResult.Success(
-                    actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = "GPU unavailable ($gpuError). Running on CPU${if (tuning.enableYnnpack) " (YNNPACK)" else ""}.",
-                )
+            if (ynnResult.isSuccess) {
+                return CpuInitAttempt(ynnResult, usedYnnpack = true)
             }
+            val ynnErr = ynnResult.exceptionOrNull()?.message
+            val xnnResult = initializeInternal(
+                modelPath = modelPath,
+                backend = HardwareBackend.CPU,
+                contextLength = contextLength,
+                cpuThreads = cpuThreads,
+                autoCpuThreads = tuning.litertAutoCpuThreads,
+                enableYnnpack = false,
+                halfKvCache = tuning.halfKvCache,
+                useFp16Activations = false,
+            )
+            return CpuInitAttempt(xnnResult, usedYnnpack = false, ynnpackErrorMessage = ynnErr)
         }
 
-        val err = firstTry.exceptionOrNull()?.message ?: "Failed to initialize LiteRT-LM engine."
-        EngineLoadResult.Failure(err)
+        val xnnOnly = initializeInternal(
+            modelPath = modelPath,
+            backend = HardwareBackend.CPU,
+            contextLength = contextLength,
+            cpuThreads = cpuThreads,
+            autoCpuThreads = tuning.litertAutoCpuThreads,
+            enableYnnpack = false,
+            halfKvCache = tuning.halfKvCache,
+            useFp16Activations = false,
+        )
+        return CpuInitAttempt(xnnOnly, usedYnnpack = false)
     }
 
     private fun initializeInternal(
@@ -310,12 +432,10 @@ class LiteRtLmEngineAdapter(
                 Backend.CPU(threadCount = cpuThreads)
             }
         }
-        // Match Edge Gallery: only pass cacheDir for /data/local/tmp pushed models
-        val resolvedCacheDir = if (modelPath.startsWith("/data/local/tmp")) {
-            appContext.getExternalFilesDir(null)?.absolutePath
-        } else {
-            null
-        }
+        // Restore persistent shader/weight cache directory to accelerate OpenCL & weight prefill on warm loads
+        val resolvedCacheDir = runCatching {
+            File(appContext.cacheDir, "litertlm_cache").apply { mkdirs() }.absolutePath
+        }.getOrNull()
         val config = EngineConfig(
             modelPath = modelPath,
             backend = litertBackend,
@@ -347,6 +467,7 @@ class LiteRtLmEngineAdapter(
         systemInstruction: String,
         tuning: InferenceTuningConfig,
         conversationId: Long?,
+        loreContext: String,
     ): Flow<String> = flow {
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM engine not loaded.")
         isGenerating.set(true)
@@ -398,10 +519,17 @@ class LiteRtLmEngineAdapter(
                 }
             }
 
+            // Inject keyword-matched Lorebook snippet at the turn boundary so ConvCacheKey.systemInstruction stays invariant
+            val effectiveUserPrompt = if (loreContext.isNotBlank()) {
+                "[Active Lore Context]\n$loreContext\n\n$userPrompt"
+            } else {
+                userPrompt
+            }
+
             var activeConvForBench = localConversation
             var emittedAny = false
             try {
-                localConversation.sendMessageAsync(userPrompt).collect { msgChunk ->
+                localConversation.sendMessageAsync(effectiveUserPrompt).collect { msgChunk ->
                     val chunkText = msgChunk.toString()
                     if (chunkText.isNotEmpty()) {
                         emittedAny = true
@@ -418,17 +546,13 @@ class LiteRtLmEngineAdapter(
                     engine = null
 
                     val cpuThreads = tuning.cpuThreads.coerceIn(1, 8)
-                    val fallbackInit = initializeInternal(
+                    val fallbackAttempt = initializeCpuWithXnnpackFallback(
                         modelPath = currentModelPath!!,
-                        backend = HardwareBackend.CPU,
                         contextLength = currentContextLength,
                         cpuThreads = cpuThreads,
-                        autoCpuThreads = tuning.litertAutoCpuThreads,
-                        enableYnnpack = tuning.enableYnnpack,
-                        halfKvCache = tuning.halfKvCache,
-                        useFp16Activations = false,
+                        tuning = tuning,
                     )
-                    if (fallbackInit.isFailure) throw gpuRuntimeErr
+                    if (fallbackAttempt.result.isFailure) throw gpuRuntimeErr
                     activeBackend = HardwareBackend.CPU
                     val cpuEngine = engine!!
                     val initialHistory = history.takeLast(8).map { turn ->
@@ -452,7 +576,7 @@ class LiteRtLmEngineAdapter(
                     activeConvKey = requestKey
                     activeConvTurnCount = history.size
                     activeConvForBench = retryConv
-                    retryConv.sendMessageAsync(userPrompt).collect { msgChunk ->
+                    retryConv.sendMessageAsync(effectiveUserPrompt).collect { msgChunk ->
                         val chunkText = msgChunk.toString()
                         if (chunkText.isNotEmpty()) {
                             emittedAny = true

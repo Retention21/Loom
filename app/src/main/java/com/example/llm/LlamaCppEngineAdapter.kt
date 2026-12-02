@@ -11,7 +11,10 @@ import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.llamatik.core.platform.GenStream
 import com.llamatik.core.platform.LlamaBridge
+import com.llamatik.core.platform.LlamaSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -24,19 +27,45 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
+internal object LlamaPromptContinuationHelper {
+    fun extractIncrementalDelta(
+        previousPromptPlusReply: String,
+        newFullPrompt: String,
+    ): String? {
+        if (previousPromptPlusReply.isEmpty()) return null
+        if (!newFullPrompt.startsWith(previousPromptPlusReply)) return null
+        val delta = newFullPrompt.substring(previousPromptPlusReply.length)
+        return delta.takeIf { it.isNotEmpty() }
+    }
+}
+
 class LlamaCppEngineAdapter(
     private val appContext: Context,
     private val onLocalPathStaged: (suspend (Long, String) -> Unit)? = null,
     private val onStatusUpdate: ((String) -> Unit)? = null,
 ) : LlmInferenceEngine {
 
+    private data class SessionSnapshot(
+        val conversationId: Long,
+        val modelId: Long,
+        val systemInstruction: String,
+        val lastFormattedPrompt: String,
+        val lastReplyRaw: String,
+        val recordedTurns: List<ChatTurn>,
+        val expectedNextHistorySize: Int,
+        val approxTokenCount: Int,
+    )
+
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "Loom-LlamaCpp").apply { priority = Thread.NORM_PRIORITY }
     }
+    // Single-threaded native dispatcher serializing all JNI calls to LlamaBridge / LlamaSession
     private val dispatcher = executor.asCoroutineDispatcher()
     private val hintHelper = PerformanceHintHelper(appContext)
 
     private var activePfd: ParcelFileDescriptor? = null
+    private var activeSession: LlamaSession? = null
+    private var sessionSnapshot: SessionSnapshot? = null
     private var loadedContextLength: Int = 2048
     private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
@@ -88,10 +117,7 @@ class LlamaCppEngineAdapter(
             }
             val loaded = runCatching { LlamaBridge.initGenerateModel(existingLocalPath) }
             if (loaded.getOrDefault(false)) {
-                isModelLoaded.set(true)
-                loadedContextLength = contextLength
-                loadedModelId = model.id
-                activeBackend = HardwareBackend.CPU
+                onModelInitialized(model.id, contextLength)
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
                     fallbackNotice = fallbackNotice,
@@ -117,10 +143,7 @@ class LlamaCppEngineAdapter(
             val fdResult = runCatching { LlamaBridge.initGenerateModel(fdPath) }
             if (fdResult.getOrDefault(false)) {
                 activePfd = pfd
-                isModelLoaded.set(true)
-                loadedContextLength = contextLength
-                loadedModelId = model.id
-                activeBackend = HardwareBackend.CPU
+                onModelInitialized(model.id, contextLength)
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
                     fallbackNotice = fallbackNotice,
@@ -161,10 +184,7 @@ class LlamaCppEngineAdapter(
 
         val retryLoaded = runCatching { LlamaBridge.initGenerateModel(stagedPath) }
         if (retryLoaded.getOrDefault(false)) {
-            isModelLoaded.set(true)
-            loadedContextLength = contextLength
-            loadedModelId = model.id
-            activeBackend = HardwareBackend.CPU
+            onModelInitialized(model.id, contextLength)
             return@withContext EngineLoadResult.Success(
                 actualBackend = HardwareBackend.CPU,
                 fallbackNotice = fallbackNotice
@@ -177,12 +197,22 @@ class LlamaCppEngineAdapter(
         EngineLoadResult.Failure(err)
     }
 
+    private fun onModelInitialized(modelId: Long, contextLength: Int) {
+        isModelLoaded.set(true)
+        loadedContextLength = contextLength
+        loadedModelId = modelId
+        activeBackend = HardwareBackend.CPU
+        sessionSnapshot = null
+        activeSession = runCatching { LlamaBridge.createSession("loom-chat") }.getOrNull()
+    }
+
     override fun generateStream(
         history: List<ChatTurn>,
         userPrompt: String,
         systemInstruction: String,
         tuning: InferenceTuningConfig,
         conversationId: Long?,
+        loreContext: String,
     ): Flow<String> = channelFlow {
         if (!isModelLoaded.get()) {
             throw IllegalStateException("llama.cpp model not loaded.")
@@ -192,37 +222,143 @@ class LlamaCppEngineAdapter(
         val errorRef = AtomicReference<String?>(null)
         isGenerating.set(true)
 
-        val formattedPrompt = formatChatPrompt(history, userPrompt, systemInstruction)
-        applyBridgeParams(
-            contextLength = loadedContextLength,
-            tuning = tuning,
-            temperature = tuning.temperature,
-            topK = tuning.topK,
-            topP = tuning.topP,
-            maxTokens = tuning.maxGenerateTokens,
-        )
+        val effectiveUserPrompt = if (loreContext.isNotBlank()) {
+            "[Active Lore Context]\n$loreContext\n\n$userPrompt"
+        } else {
+            userPrompt
+        }
 
-        val streamCallback = object : GenStream {
-            override fun onDelta(delta: String) {
-                if (delta.isNotEmpty()) {
-                    tokenChannel.trySend(delta)
+        // Launch blocking JNI generation strictly on the native worker thread while channelFlow collects
+        // on Dispatchers.Default so tokens arrive immediately without waiting for generation completion.
+        val generationJob = launch(dispatcher) {
+            val boost = hintHelper.beginForCurrentThread()
+            val rawReply = StringBuilder()
+            var generatedCleanly = false
+
+            val streamCallback = object : GenStream {
+                override fun onDelta(delta: String) {
+                    if (delta.isNotEmpty()) {
+                        rawReply.append(delta)
+                        tokenChannel.trySend(delta)
+                    }
+                }
+
+                override fun onComplete() {
+                    generatedCleanly = true
+                    tokenChannel.close()
+                }
+
+                override fun onError(message: String) {
+                    errorRef.compareAndSet(null, message)
+                    tokenChannel.close()
                 }
             }
 
-            override fun onComplete() {
-                tokenChannel.close()
-            }
-
-            override fun onError(message: String) {
-                errorRef.compareAndSet(null, message)
-                tokenChannel.close()
-            }
-        }
-
-        val generationJob = launch(dispatcher) {
-            val boost = hintHelper.beginForCurrentThread()
             try {
-                LlamaBridge.generateStream(formattedPrompt, streamCallback)
+                applyBridgeParams(
+                    contextLength = loadedContextLength,
+                    tuning = tuning,
+                    temperature = tuning.temperature,
+                    topK = tuning.topK,
+                    topP = tuning.topP,
+                    maxTokens = tuning.maxGenerateTokens,
+                )
+
+                val session = activeSession
+                val prev = sessionSnapshot
+                val currentModelId = loadedModelId
+                val replyBudget = tuning.maxGenerateTokens.coerceAtLeast(128)
+                val estDeltaTokens = (effectiveUserPrompt.length / 3) + 32
+
+                var continuationDelta: String? = null
+                var candidateFullTranscript: String? = null
+                var usedIncrementalContinuation = false
+
+                if (session != null &&
+                    prev != null &&
+                    conversationId != null &&
+                    currentModelId != null &&
+                    prev.conversationId == conversationId &&
+                    prev.modelId == currentModelId &&
+                    prev.systemInstruction == systemInstruction &&
+                    history.size == prev.expectedNextHistorySize &&
+                    history.lastOrNull()?.content?.trim() == prev.lastReplyRaw.trim() &&
+                    (prev.approxTokenCount + estDeltaTokens + replyBudget) < loadedContextLength
+                ) {
+                    val fullWithContinuation = formatChatPrompt(
+                        history = prev.recordedTurns,
+                        userPrompt = effectiveUserPrompt,
+                        systemInstruction = systemInstruction,
+                        capHistory = false,
+                    )
+                    val delta = LlamaPromptContinuationHelper.extractIncrementalDelta(
+                        previousPromptPlusReply = prev.lastFormattedPrompt + prev.lastReplyRaw,
+                        newFullPrompt = fullWithContinuation,
+                    )
+                    if (delta != null) {
+                        continuationDelta = delta
+                        candidateFullTranscript = fullWithContinuation
+                        usedIncrementalContinuation = true
+                    }
+                }
+
+                val sentPrompt = if (usedIncrementalContinuation && continuationDelta != null) {
+                    continuationDelta
+                } else {
+                    session?.let { runCatching { it.reset() } }
+                    sessionSnapshot = null
+                    val freshHistory = history.takeLast(8)
+                    val freshPrompt = formatChatPrompt(
+                        history = freshHistory,
+                        userPrompt = effectiveUserPrompt,
+                        systemInstruction = systemInstruction,
+                        capHistory = false,
+                    )
+                    candidateFullTranscript = freshPrompt
+                    freshPrompt
+                }
+
+                if (session != null) {
+                    session.stream(sentPrompt, streamCallback)
+                } else {
+                    LlamaBridge.generateStream(sentPrompt, streamCallback)
+                }
+
+                val replyText = rawReply.toString()
+                if (generatedCleanly &&
+                    errorRef.get().isNullOrBlank() &&
+                    replyText.isNotEmpty() &&
+                    session != null &&
+                    conversationId != null &&
+                    currentModelId != null &&
+                    candidateFullTranscript != null
+                ) {
+                    val baseTurns = if (usedIncrementalContinuation && prev != null) {
+                        prev.recordedTurns
+                    } else {
+                        history.takeLast(8)
+                    }
+                    val baseTokens = if (usedIncrementalContinuation && prev != null) {
+                        prev.approxTokenCount
+                    } else {
+                        0
+                    }
+                    sessionSnapshot = SessionSnapshot(
+                        conversationId = conversationId,
+                        modelId = currentModelId,
+                        systemInstruction = systemInstruction,
+                        lastFormattedPrompt = candidateFullTranscript,
+                        lastReplyRaw = replyText,
+                        recordedTurns = baseTurns +
+                            ChatTurn(MessageRole.USER, effectiveUserPrompt) +
+                            ChatTurn(MessageRole.ASSISTANT, replyText),
+                        expectedNextHistorySize = history.size + 2,
+                        approxTokenCount = baseTokens + (sentPrompt.length / 3) + (replyText.length / 3) + 8,
+                    )
+                } else if (!generatedCleanly || !errorRef.get().isNullOrBlank()) {
+                    session?.let { runCatching { it.reset() } }
+                    sessionSnapshot = null
+                }
             } finally {
                 runCatching { boost.close() }
                 tokenChannel.close()
@@ -238,13 +374,21 @@ class LlamaCppEngineAdapter(
                 throw IllegalStateException(err)
             }
         } catch (ce: CancellationException) {
-            runCatching { LlamaBridge.nativeCancelGenerate() }
+            cancelActiveNative()
+            sessionSnapshot = null
             throw ce
         } finally {
-            isGenerating.set(false)
-            tokenChannel.close()
+            withContext(NonCancellable) {
+                if (generationJob.isActive) {
+                    cancelActiveNative()
+                    sessionSnapshot = null
+                }
+                generationJob.join()
+                isGenerating.set(false)
+                tokenChannel.close()
+            }
         }
-    }.flowOn(dispatcher)
+    }.flowOn(Dispatchers.Default)
 
     override suspend fun generateSingleShot(
         prompt: String,
@@ -257,11 +401,14 @@ class LlamaCppEngineAdapter(
         }
 
         isGenerating.set(true)
+        activeSession?.let { runCatching { it.reset() } }
+        sessionSnapshot = null
+
         val boost = hintHelper.beginForCurrentThread()
         val output = StringBuilder()
         val errorRef = AtomicReference<String?>(null)
 
-        val formattedPrompt = formatChatPrompt(emptyList(), prompt, systemInstruction)
+        val formattedPrompt = formatChatPrompt(emptyList(), prompt, systemInstruction, capHistory = false)
         applyBridgeParams(
             contextLength = loadedContextLength,
             tuning = tuning,
@@ -313,7 +460,7 @@ class LlamaCppEngineAdapter(
             tuning.cpuThreads.coerceIn(1, 8),
             tuning.useMmap,
             true,
-            minOf(256, contextLength.coerceAtLeast(64)),
+            minOf(512, contextLength.coerceAtLeast(64)),
             0,
         )
     }
@@ -322,12 +469,14 @@ class LlamaCppEngineAdapter(
         history: List<ChatTurn>,
         userPrompt: String,
         systemInstruction: String,
+        capHistory: Boolean = true,
     ): String {
+        val turnsToUse = if (capHistory) history.takeLast(8) else history
         val pairs = buildList {
             if (systemInstruction.isNotBlank()) {
                 add("system" to systemInstruction)
             }
-            history.takeLast(8).forEach { turn ->
+            turnsToUse.forEach { turn ->
                 val roleStr = when (turn.role) {
                     MessageRole.USER -> "user"
                     MessageRole.ASSISTANT -> "assistant"
@@ -349,7 +498,7 @@ class LlamaCppEngineAdapter(
             if (systemInstruction.isNotBlank()) {
                 append("<|im_start|>system\n").append(systemInstruction).append("<|im_end|>\n")
             }
-            history.takeLast(8).forEach { turn ->
+            turnsToUse.forEach { turn ->
                 val role = if (turn.role == MessageRole.USER) "user" else "assistant"
                 append("<|im_start|>").append(role).append("\n")
                     .append(turn.content).append("<|im_end|>\n")
@@ -359,15 +508,20 @@ class LlamaCppEngineAdapter(
         }
     }
 
+    private fun cancelActiveNative() {
+        runCatching { activeSession?.cancel() }
+        runCatching { LlamaBridge.nativeCancelGenerate() }
+    }
+
     override suspend fun cancelGeneration() {
         if (isGenerating.get()) {
-            runCatching { LlamaBridge.nativeCancelGenerate() }
+            cancelActiveNative()
         }
     }
 
     override suspend fun release() {
         if (isGenerating.get()) {
-            runCatching { LlamaBridge.nativeCancelGenerate() }
+            cancelActiveNative()
         }
         withContext(dispatcher) {
             releaseInternal()
@@ -375,6 +529,9 @@ class LlamaCppEngineAdapter(
     }
 
     private fun releaseInternal() {
+        sessionSnapshot = null
+        runCatching { activeSession?.close() }
+        activeSession = null
         if (isModelLoaded.get()) {
             runCatching { LlamaBridge.shutdown() }
         }

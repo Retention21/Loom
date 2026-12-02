@@ -242,6 +242,7 @@ private fun ModelsTabContent(
                 ModelConfigCard(
                     model = model,
                     isLoaded = isCurrentlyLoaded,
+                    actualLoadedBackend = if (isCurrentlyLoaded) modelState.activeBackend else null,
                     isBusyLoading = modelState.isLoading,
                     isYnnpackEnabled = isYnnpackEnabled,
                     onConfigurePreLoad = { eng, backend ->
@@ -261,6 +262,7 @@ private fun ModelsTabContent(
 private fun ModelConfigCard(
     model: ImportedModelEntity,
     isLoaded: Boolean,
+    actualLoadedBackend: HardwareBackend?,
     isBusyLoading: Boolean,
     isYnnpackEnabled: Boolean,
     onConfigurePreLoad: (InferenceEngineType, HardwareBackend) -> Unit,
@@ -368,7 +370,13 @@ private fun ModelConfigCard(
                 )
             }
 
-            if (model.preferredEngine == InferenceEngineType.LITERT_LM &&
+            if (actualLoadedBackend != null && actualLoadedBackend != model.preferredBackend) {
+                Text(
+                    text = "Active runtime backend: ${actualLoadedBackend.displayName} (automatic fallback applied for model compatibility).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else if (model.preferredEngine == InferenceEngineType.LITERT_LM &&
                 model.preferredBackend == HardwareBackend.GPU &&
                 LiteRtGpuEnvironment.isOldMaliGpu()
             ) {

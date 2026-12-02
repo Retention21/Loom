@@ -182,4 +182,33 @@ class ExampleUnitTest {
             invalid.delete()
         }
     }
+
+    @Test
+    fun cpuUnimplementedDetector_matchesLiteRtCompiledModelFailure() {
+        val stack = "Failed to create engine: UNIMPLEMENTED: ERROR: [third_party/odml/litert_lm/runtime/executor/llm_litert_compiled_model_executor_factory.cc:286] - ERROR: [third_party/odml/litert_lm/runtime/executor/llm_litert_compiled_model_executor.cc:2702] -> ERROR: [./third_party/odml/litert/litert/cc/litert_compiled_model.h:2090]"
+        assertTrue(com.example.llm.LiteRtGpuEnvironment.isCpuUnimplementedError(stack))
+        assertFalse(com.example.llm.LiteRtGpuEnvironment.isCpuUnimplementedError("Out of memory"))
+        assertFalse(com.example.llm.LiteRtGpuEnvironment.isCpuUnimplementedError(null))
+    }
+
+    @Test
+    fun llamaIncrementalDelta_extractsOnlySuffixWhenPrefixMatches() {
+        val evaluated = "<|im_start|>system\nSys<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!"
+        val nextFull = evaluated + "<|im_end|>\n<|im_start|>user\nNext<|im_end|>\n<|im_start|>assistant\n"
+        val delta = com.example.llm.LlamaPromptContinuationHelper.extractIncrementalDelta(
+            previousPromptPlusReply = evaluated,
+            newFullPrompt = nextFull,
+        )
+        assertEquals("<|im_end|>\n<|im_start|>user\nNext<|im_end|>\n<|im_start|>assistant\n", delta)
+
+        // Different prefix or system prompt change triggers full reset (null delta)
+        val diverged = "<|im_start|>system\nChanged<|im_end|>\n<|im_start|>user\nNext<|im_end|>\n<|im_start|>assistant\n"
+        assertEquals(
+            null,
+            com.example.llm.LlamaPromptContinuationHelper.extractIncrementalDelta(
+                previousPromptPlusReply = evaluated,
+                newFullPrompt = diverged,
+            ),
+        )
+    }
 }
