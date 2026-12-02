@@ -22,9 +22,11 @@ class TuningPreferencesStore(private val context: Context) {
         val CHAT_CONTEXT = intPreferencesKey("chat_context_length")
         val LOREBOOK_CONTEXT = intPreferencesKey("lorebook_context_length")
         val CPU_THREADS = intPreferencesKey("cpu_threads")
+        val LITERT_AUTO_CPU_THREADS = booleanPreferencesKey("litert_auto_cpu_threads")
+        val ENABLE_YNNPACK = booleanPreferencesKey("enable_ynnpack")
         val USE_MMAP = booleanPreferencesKey("use_mmap")
         val HALF_KV_CACHE = booleanPreferencesKey("half_kv_cache")
-        val USE_FP16_ACTIVATIONS = booleanPreferencesKey("use_fp16_activations")
+        val USE_FP16_ACTIVATIONS = booleanPreferencesKey("use_fp16_activations_v2")
         val TEMPERATURE = floatPreferencesKey("temperature")
         val TOP_K = intPreferencesKey("top_k")
         val TOP_P = floatPreferencesKey("top_p")
@@ -51,9 +53,11 @@ class TuningPreferencesStore(private val context: Context) {
             chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
             lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
             cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
+            litertAutoCpuThreads = prefs[Keys.LITERT_AUTO_CPU_THREADS] ?: true,
+            enableYnnpack = prefs[Keys.ENABLE_YNNPACK] ?: true,
             useMmap = prefs[Keys.USE_MMAP] ?: true,
             halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
-            useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: true,
+            useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: false,
             temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
             topK = prefs[Keys.TOP_K] ?: 40,
             topP = prefs[Keys.TOP_P] ?: 0.92f,
@@ -77,9 +81,11 @@ class TuningPreferencesStore(private val context: Context) {
                 chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
                 lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
                 cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
+                litertAutoCpuThreads = prefs[Keys.LITERT_AUTO_CPU_THREADS] ?: true,
+                enableYnnpack = prefs[Keys.ENABLE_YNNPACK] ?: true,
                 useMmap = prefs[Keys.USE_MMAP] ?: true,
                 halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
-                useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: true,
+                useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: false,
                 temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
                 topK = prefs[Keys.TOP_K] ?: 40,
                 topP = prefs[Keys.TOP_P] ?: 0.92f,
@@ -101,6 +107,8 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.CHAT_CONTEXT] = updated.chatContextLength
             prefs[Keys.LOREBOOK_CONTEXT] = updated.lorebookContextLength
             prefs[Keys.CPU_THREADS] = updated.cpuThreads
+            prefs[Keys.LITERT_AUTO_CPU_THREADS] = updated.litertAutoCpuThreads
+            prefs[Keys.ENABLE_YNNPACK] = updated.enableYnnpack
             prefs[Keys.USE_MMAP] = updated.useMmap
             prefs[Keys.HALF_KV_CACHE] = updated.halfKvCache
             prefs[Keys.USE_FP16_ACTIVATIONS] = updated.useFp16Activations

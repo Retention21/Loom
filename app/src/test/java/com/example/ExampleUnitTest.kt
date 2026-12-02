@@ -81,17 +81,73 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun tuningDefaults_setFiftyTurnLorebookAndAdaptiveRefresh() {
+    fun tuningDefaults_setFiftyTurnLorebookAndEdgeGalleryDefaults() {
         val defaults = com.example.data.model.InferenceTuningConfig()
         assertEquals(50, defaults.lorebookAutoIntervalN)
         assertTrue(defaults.adaptiveHighRefreshRate)
         assertTrue(defaults.showTelemetryStrip)
         assertFalse(defaults.halfKvCache)
-        assertTrue(defaults.useFp16Activations)
+        assertFalse(defaults.useFp16Activations)
+        assertTrue(defaults.enableYnnpack)
+        assertTrue(defaults.litertAutoCpuThreads)
         assertEquals(2048, defaults.effectiveContextLength(2048))
         val halved = defaults.copy(halfKvCache = true)
         assertEquals(1024, halved.effectiveContextLength(2048))
         assertEquals(512, halved.effectiveContextLength(512))
+    }
+
+    @Test
+    fun oldMaliGpuDetection_matchesEdgeGalleryHeuristics() {
+        // Older Tensor / Mali / Exynos -> true
+        assertTrue(
+            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
+                hardware = "gs201",
+                board = "cheetah",
+                socModel = "Tensor G2 Mali-G710",
+                model = "Pixel 7 Pro",
+            )
+        )
+        assertTrue(
+            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
+                hardware = "exynos2200",
+                board = "s5e9925",
+                socModel = "Exynos 2200",
+                model = "SM-S908B",
+            )
+        )
+        // Pixel 9+ / Tensor G4+ / Snapdragon -> false
+        assertFalse(
+            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
+                hardware = "zumapro",
+                board = "komodo",
+                socModel = "Tensor G4 Mali-G715",
+                model = "Pixel 9 Pro",
+            )
+        )
+        assertFalse(
+            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
+                hardware = "qcom",
+                board = "pineapple",
+                socModel = "SM8650",
+                model = "Galaxy S24 Ultra",
+            )
+        )
+    }
+
+    @Test
+    fun computePureDecodeTps_excludesPrefillTime() {
+        // 11 chunks emitted over 1.0s after first token -> (11 - 1) / 1.0 = 10.0 tok/s
+        val tps = com.example.llm.InferenceCoordinator.computePureDecodeTps(
+            chunkCount = 11,
+            firstTokenEpochMs = 5000L,
+            nowMs = 6000L,
+        )
+        assertEquals(10.0, tps, 0.01)
+        assertEquals(
+            0.0,
+            com.example.llm.InferenceCoordinator.computePureDecodeTps(1, 5000L, 6000L),
+            0.001,
+        )
     }
 
     @Test

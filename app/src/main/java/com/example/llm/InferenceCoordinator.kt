@@ -160,6 +160,7 @@ class InferenceCoordinator(
         val adapter = activeAdapter
             ?: throw IllegalStateException("No active inference engine loaded.")
         val startMs = System.currentTimeMillis()
+        var firstTokenEpochMs = 0L
         var firstTokenMs = 0L
         var tokenCount = 0
 
@@ -172,13 +173,14 @@ class InferenceCoordinator(
         )
             .onEach { chunk ->
                 if (chunk.isNotEmpty()) {
-                    if (firstTokenMs == 0L) {
-                        firstTokenMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                    val nowMs = System.currentTimeMillis()
+                    if (firstTokenEpochMs == 0L) {
+                        firstTokenEpochMs = nowMs
+                        firstTokenMs = (nowMs - startMs).coerceAtLeast(1L)
                     }
                     tokenCount += 1
                     if (tokenCount % 8 == 0) {
-                        val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
-                        val tps = tokenCount / elapsedSec
+                        val tps = computePureDecodeTps(tokenCount, firstTokenEpochMs, nowMs)
                         val ram = TelemetryHelper.sampleRam(appContext)
                         _telemetry.update {
                             it.copy(
@@ -193,19 +195,35 @@ class InferenceCoordinator(
                 }
             }
             .onCompletion {
-                val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000.0
-                val finalTps = if (tokenCount > 0) tokenCount / elapsedSec else 0.0
+                val nowMs = System.currentTimeMillis()
+                val nativeBench = adapter.consumeLastTurnBenchmark()
+                val fallbackTps = computePureDecodeTps(tokenCount, firstTokenEpochMs, nowMs)
+                val finalTps = nativeBench?.decodeTokensPerSecond?.takeIf { it > 0.0 } ?: fallbackTps
+                val finalTtft = nativeBench?.timeToFirstTokenMs?.takeIf { it > 0L } ?: firstTokenMs
+                val finalTokens = nativeBench?.decodeTokenCount?.takeIf { it > 0 } ?: tokenCount
                 val ram = TelemetryHelper.sampleRam(appContext)
                 _telemetry.update {
                     it.copy(
                         tokensPerSecond = finalTps,
-                        timeToFirstTokenMs = firstTokenMs,
-                        totalTokens = tokenCount,
+                        timeToFirstTokenMs = finalTtft,
+                        totalTokens = finalTokens,
                         appPssMb = ram.appPssMb,
                         systemAvailRamMb = ram.systemAvailableMb,
                     )
                 }
             }
+    }
+
+    companion object {
+        internal fun computePureDecodeTps(
+            chunkCount: Int,
+            firstTokenEpochMs: Long,
+            nowMs: Long,
+        ): Double {
+            if (chunkCount < 2 || firstTokenEpochMs <= 0L) return 0.0
+            val decodeSec = ((nowMs - firstTokenEpochMs).coerceAtLeast(1L)) / 1000.0
+            return (chunkCount - 1) / decodeSec
+        }
     }
 
     /**

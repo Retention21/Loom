@@ -57,6 +57,7 @@ import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 import com.example.llm.ActiveModelState
 import com.example.llm.CpuTopologyHelper
+import com.example.llm.LiteRtGpuEnvironment
 import com.example.llm.TelemetryHelper
 import com.example.ui.theme.ThemePreference
 import kotlin.math.roundToInt
@@ -113,6 +114,7 @@ fun ModelAndTuningSheet(
                 ModelsTabContent(
                     models = models,
                     modelState = modelState,
+                    isYnnpackEnabled = tuning.enableYnnpack,
                     isImporting = isImporting,
                     importProgress = importProgress,
                     importFileName = importFileName,
@@ -137,6 +139,7 @@ fun ModelAndTuningSheet(
 private fun ModelsTabContent(
     models: List<ImportedModelEntity>,
     modelState: ActiveModelState,
+    isYnnpackEnabled: Boolean,
     isImporting: Boolean,
     importProgress: Float,
     importFileName: String,
@@ -240,6 +243,7 @@ private fun ModelsTabContent(
                     model = model,
                     isLoaded = isCurrentlyLoaded,
                     isBusyLoading = modelState.isLoading,
+                    isYnnpackEnabled = isYnnpackEnabled,
                     onConfigurePreLoad = { eng, backend ->
                         onConfigurePreLoad(model, eng, backend)
                     },
@@ -258,6 +262,7 @@ private fun ModelConfigCard(
     model: ImportedModelEntity,
     isLoaded: Boolean,
     isBusyLoading: Boolean,
+    isYnnpackEnabled: Boolean,
     onConfigurePreLoad: (InferenceEngineType, HardwareBackend) -> Unit,
     onAssignRole: (ModelRole) -> Unit,
     onLoad: () -> Unit,
@@ -352,7 +357,25 @@ private fun ModelConfigCard(
                     onClick = {
                         onConfigurePreLoad(model.preferredEngine, HardwareBackend.CPU)
                     },
-                    label = { Text("CPU") },
+                    label = {
+                        val cpuLabel = if (model.preferredEngine == InferenceEngineType.LITERT_LM && isYnnpackEnabled) {
+                            "CPU (YNNPACK)"
+                        } else {
+                            "CPU"
+                        }
+                        Text(cpuLabel)
+                    },
+                )
+            }
+
+            if (model.preferredEngine == InferenceEngineType.LITERT_LM &&
+                model.preferredBackend == HardwareBackend.GPU &&
+                LiteRtGpuEnvironment.isOldMaliGpu()
+            ) {
+                Text(
+                    text = "Legacy Mali/Exynos GPU detected — CPU (YNNPACK) is often faster on this chipset.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
                 )
             }
 
@@ -498,7 +521,11 @@ private fun TuningTabContent(
                 } else {
                     "Detected ${cpuProfile.bigCoreCount} performance cores" +
                         (cpuProfile.maxBigFreqMhz?.let { " (up to ${it} MHz)" } ?: "") +
-                        "; uses PerformanceHintManager during generation."
+                        if (tuning.litertAutoCpuThreads) {
+                            "; active for llama.cpp (LiteRT-LM uses Auto)."
+                        } else {
+                            "; uses PerformanceHintManager during generation."
+                        }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (tuning.cpuThreads > cpuProfile.bigCoreCount && cpuProfile.hasHeterogeneousClusters) {
@@ -517,8 +544,24 @@ private fun TuningTabContent(
         }
 
         SwitchRow(
-            title = "FP16 GPU Activations (LiteRT-LM)",
-            subtitle = "Halves GPU activation memory bandwidth when supported (takes effect on load)",
+            title = "Auto CPU Threading (Edge Gallery)",
+            subtitle = "Lets LiteRT-LM manage native CPU thread affinity automatically (takes effect on load)",
+            checked = tuning.litertAutoCpuThreads,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(litertAutoCpuThreads = checked) } },
+            modifier = Modifier.testTag("litert_auto_threads_switch"),
+        )
+
+        SwitchRow(
+            title = "YNNPACK CPU Kernels (LiteRT-LM)",
+            subtitle = "Enables fused ARM YNNPACK matmul kernels on LiteRT-LM CPU mode (takes effect on load)",
+            checked = tuning.enableYnnpack,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(enableYnnpack = checked) } },
+            modifier = Modifier.testTag("ynnpack_switch"),
+        )
+
+        SwitchRow(
+            title = "Force FP16 GPU Activations (LiteRT-LM)",
+            subtitle = "Off by default to match Edge Gallery model metadata; enable only if GPU supports it faster",
             checked = tuning.useFp16Activations,
             onCheckedChange = { checked -> onUpdateTuning { it.copy(useFp16Activations = checked) } },
             modifier = Modifier.testTag("fp16_activations_switch"),

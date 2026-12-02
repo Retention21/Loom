@@ -21,6 +21,14 @@ sealed class EngineLoadResult {
     data class Failure(val errorMessage: String) : EngineLoadResult()
 }
 
+data class EngineTurnBenchmark(
+    val decodeTokensPerSecond: Double,
+    val timeToFirstTokenMs: Long,
+    val decodeTokenCount: Int,
+    val prefillTokensPerSecond: Double = 0.0,
+    val prefillTokenCount: Int = 0,
+)
+
 interface LlmInferenceEngine {
     val engineType: InferenceEngineType
     val activeBackend: HardwareBackend
@@ -46,6 +54,8 @@ interface LlmInferenceEngine {
         tuning: InferenceTuningConfig,
         maxTokens: Int = 220,
     ): String
+
+    fun consumeLastTurnBenchmark(): EngineTurnBenchmark? = null
 
     suspend fun cancelGeneration()
 

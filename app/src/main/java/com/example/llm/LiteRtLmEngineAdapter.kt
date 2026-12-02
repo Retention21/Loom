@@ -10,6 +10,7 @@ import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.google.ai.edge.litertlm.ActivationDataType
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.BenchmarkInfo
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -30,15 +31,18 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToLong
 
 object LiteRtGpuEnvironment {
     fun isEmulator(): Boolean {
-        val fp = Build.FINGERPRINT.lowercase()
-        val model = Build.MODEL.lowercase()
-        val hw = Build.HARDWARE.lowercase()
-        val product = Build.PRODUCT.lowercase()
+        val fp = Build.FINGERPRINT.lowercase(Locale.ROOT)
+        val model = Build.MODEL.lowercase(Locale.ROOT)
+        val hw = Build.HARDWARE.lowercase(Locale.ROOT)
+        val product = Build.PRODUCT.lowercase(Locale.ROOT)
         return hw.contains("ranchu") ||
             hw.contains("goldfish") ||
             fp.startsWith("generic") ||
@@ -49,6 +53,34 @@ object LiteRtGpuEnvironment {
             model.contains("android sdk built for") ||
             product.contains("sdk_gphone") ||
             product.contains("emulator")
+    }
+
+    /**
+     * Mirrors Google AI Edge Gallery's `HardwareUtils.isOldMaliGpu` heuristic:
+     * Pixel 9 / Tensor G4+ and Adreno GPUs work well on OpenCL GPU, whereas
+     * pre-G4 Tensor/Exynos/legacy Mali GPUs often run significantly faster on CPU (YNNPACK).
+     */
+    fun isOldMaliGpu(
+        hardware: String = Build.HARDWARE,
+        board: String = Build.BOARD,
+        socModel: String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else "",
+        model: String = Build.MODEL,
+    ): Boolean {
+        val lowerModel = model.lowercase(Locale.ROOT)
+        val lowerBoard = board.lowercase(Locale.ROOT)
+        val lowerSocModel = socModel.lowercase(Locale.ROOT)
+        val lowerHardware = hardware.lowercase(Locale.ROOT)
+
+        val pixelGeneration =
+            Regex("""pixel\s+(\d+)""").find(lowerModel)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val tensorGeneration =
+            Regex("""tensor\s+g?(\d+)""").find(lowerSocModel)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        if (pixelGeneration >= 9 || tensorGeneration >= 4) {
+            return false
+        }
+
+        val combined = "$lowerHardware $lowerBoard $lowerSocModel"
+        return "exynos" in combined || "mali" in combined
     }
 }
 
@@ -88,6 +120,7 @@ class LiteRtLmEngineAdapter(
     private var currentModelPath: String? = null
     private var currentContextLength: Int = 2048
     private val isGenerating = AtomicBoolean(false)
+    private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
 
     override val engineType: InferenceEngineType = InferenceEngineType.LITERT_LM
 
@@ -98,6 +131,9 @@ class LiteRtLmEngineAdapter(
     @Volatile
     override var loadedModelId: Long? = null
         private set
+
+    override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
+        lastTurnBenchmark.getAndSet(null)
 
     @OptIn(ExperimentalApi::class)
     override suspend fun loadModel(
@@ -119,10 +155,7 @@ class LiteRtLmEngineAdapter(
 
         releaseInternal()
         ensureNativeLibraryLoaded()
-
-        runCatching {
-            ExperimentalFlags.filterChannelContentFromKvCache = tuning.halfKvCache
-        }
+        lastTurnBenchmark.set(null)
 
         val cpuThreads = tuning.cpuThreads.coerceIn(1, 8)
         val requestedBackend = model.preferredBackend
@@ -134,6 +167,9 @@ class LiteRtLmEngineAdapter(
                 backend = HardwareBackend.CPU,
                 contextLength = contextLength,
                 cpuThreads = cpuThreads,
+                autoCpuThreads = tuning.litertAutoCpuThreads,
+                enableYnnpack = tuning.enableYnnpack,
+                halfKvCache = tuning.halfKvCache,
                 useFp16Activations = false,
             )
             if (cpuInit.isSuccess) {
@@ -143,7 +179,7 @@ class LiteRtLmEngineAdapter(
                 activeBackend = HardwareBackend.CPU
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = "Android Emulator GPU delegate unsupported; running LiteRT-LM on CPU ($cpuThreads threads).",
+                    fallbackNotice = "Android Emulator GPU delegate unsupported; running LiteRT-LM on CPU.",
                 )
             }
             val err = cpuInit.exceptionOrNull()?.message ?: "Failed to initialize LiteRT-LM CPU engine."
@@ -155,6 +191,9 @@ class LiteRtLmEngineAdapter(
             backend = requestedBackend,
             contextLength = contextLength,
             cpuThreads = cpuThreads,
+            autoCpuThreads = tuning.litertAutoCpuThreads,
+            enableYnnpack = tuning.enableYnnpack,
+            halfKvCache = tuning.halfKvCache,
             useFp16Activations = requestedBackend == HardwareBackend.GPU && tuning.useFp16Activations,
         )
 
@@ -163,7 +202,15 @@ class LiteRtLmEngineAdapter(
             currentContextLength = contextLength
             loadedModelId = model.id
             activeBackend = requestedBackend
-            return@withContext EngineLoadResult.Success(actualBackend = requestedBackend)
+            val maliNotice = if (requestedBackend == HardwareBackend.GPU && LiteRtGpuEnvironment.isOldMaliGpu()) {
+                "Legacy Mali/Exynos GPU active; if speed is low, switch this model to CPU (YNNPACK)."
+            } else {
+                null
+            }
+            return@withContext EngineLoadResult.Success(
+                actualBackend = requestedBackend,
+                fallbackNotice = maliNotice,
+            )
         }
 
         // Automatic fallback from GPU (OpenCL) to CPU if GPU initialization fails
@@ -174,6 +221,9 @@ class LiteRtLmEngineAdapter(
                 backend = HardwareBackend.CPU,
                 contextLength = contextLength,
                 cpuThreads = cpuThreads,
+                autoCpuThreads = tuning.litertAutoCpuThreads,
+                enableYnnpack = tuning.enableYnnpack,
+                halfKvCache = tuning.halfKvCache,
                 useFp16Activations = false,
             )
             if (cpuRetry.isSuccess) {
@@ -183,7 +233,7 @@ class LiteRtLmEngineAdapter(
                 activeBackend = HardwareBackend.CPU
                 return@withContext EngineLoadResult.Success(
                     actualBackend = HardwareBackend.CPU,
-                    fallbackNotice = "GPU unavailable ($gpuError). Running on CPU ($cpuThreads threads).",
+                    fallbackNotice = "GPU unavailable ($gpuError). Running on CPU${if (tuning.enableYnnpack) " (YNNPACK)" else ""}.",
                 )
             }
         }
@@ -197,6 +247,9 @@ class LiteRtLmEngineAdapter(
         backend: HardwareBackend,
         contextLength: Int,
         cpuThreads: Int,
+        autoCpuThreads: Boolean,
+        enableYnnpack: Boolean,
+        halfKvCache: Boolean,
         useFp16Activations: Boolean,
     ): Result<Unit> {
         val primary = tryInitEngine(
@@ -204,6 +257,9 @@ class LiteRtLmEngineAdapter(
             backend = backend,
             contextLength = contextLength,
             cpuThreads = cpuThreads,
+            autoCpuThreads = autoCpuThreads,
+            enableYnnpack = enableYnnpack,
+            halfKvCache = halfKvCache,
             activationDataType = if (backend == HardwareBackend.GPU && useFp16Activations) {
                 ActivationDataType.FLOAT16
             } else {
@@ -227,34 +283,64 @@ class LiteRtLmEngineAdapter(
             backend = backend,
             contextLength = contextLength,
             cpuThreads = cpuThreads,
+            autoCpuThreads = autoCpuThreads,
+            enableYnnpack = enableYnnpack,
+            halfKvCache = halfKvCache,
             activationDataType = null,
         )
     }
 
+    @OptIn(ExperimentalApi::class)
     private fun tryInitEngine(
         modelPath: String,
         backend: HardwareBackend,
         contextLength: Int,
         cpuThreads: Int,
+        autoCpuThreads: Boolean,
+        enableYnnpack: Boolean,
+        halfKvCache: Boolean,
         activationDataType: ActivationDataType?,
     ): Result<Unit> = runCatching {
         ensureNativeLibraryLoaded()
         val litertBackend = when (backend) {
             HardwareBackend.GPU -> Backend.GPU()
-            HardwareBackend.CPU -> Backend.CPU(threadCount = cpuThreads)
+            HardwareBackend.CPU -> if (autoCpuThreads) {
+                Backend.CPU()
+            } else {
+                Backend.CPU(threadCount = cpuThreads)
+            }
+        }
+        // Match Edge Gallery: only pass cacheDir for /data/local/tmp pushed models
+        val resolvedCacheDir = if (modelPath.startsWith("/data/local/tmp")) {
+            appContext.getExternalFilesDir(null)?.absolutePath
+        } else {
+            null
         }
         val config = EngineConfig(
             modelPath = modelPath,
             backend = litertBackend,
             maxNumTokens = contextLength,
-            cacheDir = appContext.cacheDir.path,
+            cacheDir = resolvedCacheDir,
             activationDataType = activationDataType,
         )
+        ExperimentalFlags.enableBenchmark = true
+        ExperimentalFlags.filterChannelContentFromKvCache = halfKvCache
+        ExperimentalFlags.enableYnnpack = if (backend == HardwareBackend.CPU && enableYnnpack) {
+            true
+        } else {
+            null
+        }
         val created = Engine(config)
-        created.initialize()
+        try {
+            created.initialize()
+        } finally {
+            ExperimentalFlags.enableBenchmark = false
+            ExperimentalFlags.enableYnnpack = null
+        }
         engine = created
     }
 
+    @OptIn(ExperimentalApi::class)
     override fun generateStream(
         history: List<ChatTurn>,
         userPrompt: String,
@@ -264,6 +350,7 @@ class LiteRtLmEngineAdapter(
     ): Flow<String> = flow {
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM engine not loaded.")
         isGenerating.set(true)
+        lastTurnBenchmark.set(null)
         val boost = if (activeBackend == HardwareBackend.CPU) {
             hintHelper.beginForCurrentThread()
         } else {
@@ -311,6 +398,7 @@ class LiteRtLmEngineAdapter(
                 }
             }
 
+            var activeConvForBench = localConversation
             var emittedAny = false
             try {
                 localConversation.sendMessageAsync(userPrompt).collect { msgChunk ->
@@ -335,7 +423,10 @@ class LiteRtLmEngineAdapter(
                         backend = HardwareBackend.CPU,
                         contextLength = currentContextLength,
                         cpuThreads = cpuThreads,
-                        useFp16Activations = tuning.useFp16Activations,
+                        autoCpuThreads = tuning.litertAutoCpuThreads,
+                        enableYnnpack = tuning.enableYnnpack,
+                        halfKvCache = tuning.halfKvCache,
+                        useFp16Activations = false,
                     )
                     if (fallbackInit.isFailure) throw gpuRuntimeErr
                     activeBackend = HardwareBackend.CPU
@@ -360,6 +451,7 @@ class LiteRtLmEngineAdapter(
                     conversation = retryConv
                     activeConvKey = requestKey
                     activeConvTurnCount = history.size
+                    activeConvForBench = retryConv
                     retryConv.sendMessageAsync(userPrompt).collect { msgChunk ->
                         val chunkText = msgChunk.toString()
                         if (chunkText.isNotEmpty()) {
@@ -371,6 +463,13 @@ class LiteRtLmEngineAdapter(
                 } else {
                     throw gpuRuntimeErr
                 }
+            }
+
+            if (succeeded) {
+                runCatching { activeConvForBench.getBenchmarkInfo() }
+                    .getOrNull()
+                    ?.let(::toEngineTurnBenchmark)
+                    ?.let { lastTurnBenchmark.set(it) }
             }
 
             if (succeeded && conversationId != null) {
@@ -387,6 +486,28 @@ class LiteRtLmEngineAdapter(
             runCatching { boost?.close() }
         }
     }.flowOn(dispatcher)
+
+    @OptIn(ExperimentalApi::class)
+    private fun toEngineTurnBenchmark(info: BenchmarkInfo): EngineTurnBenchmark? {
+        val decodeTps = info.lastDecodeTokensPerSecond.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val ttftMs = (info.timeToFirstTokenInSecond * 1000.0)
+            .takeIf { it.isFinite() && it > 0.0 }
+            ?.roundToLong()
+            ?: 0L
+        val decodeCount = info.lastDecodeTokenCount.coerceAtLeast(0)
+        val prefillTps = info.lastPrefillTokensPerSecond.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+        val prefillCount = info.lastPrefillTokenCount.coerceAtLeast(0)
+        if (decodeTps <= 0.0 && decodeCount <= 0 && ttftMs <= 0L) {
+            return null
+        }
+        return EngineTurnBenchmark(
+            decodeTokensPerSecond = decodeTps,
+            timeToFirstTokenMs = ttftMs,
+            decodeTokenCount = decodeCount,
+            prefillTokensPerSecond = prefillTps,
+            prefillTokenCount = prefillCount,
+        )
+    }
 
     override suspend fun generateSingleShot(
         prompt: String,
