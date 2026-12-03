@@ -334,15 +334,12 @@ class LlamaCppEngineAdapter(
             totalDeviceRamMb = totalRam,
             availableDeviceRamMb = availRam,
         )
-        if (combinedEstimate.riskLevel == RamRiskLevel.HEAVY &&
-            combinedEstimate.totalPredictedMb > (availRam * 0.96)
-        ) {
-            TechnicalLogManager.warn(
+        if (combinedEstimate.riskLevel == RamRiskLevel.HEAVY) {
+            TechnicalLogManager.info(
                 category = TechnicalLogCategory.INFERENCE,
                 tag = "Speculative",
-                message = "Draft load skipped by RAM guard (~${combinedEstimate.totalPredictedMb}MB > ${availRam}MB avail)",
+                message = "Proceeding with draft load under heavy RAM estimate (~${combinedEstimate.totalPredictedMb}MB est, ${availRam}MB OS free)",
             )
-            return "Speculative draft skipped to protect RAM (~${combinedEstimate.totalPredictedMb}MB predicted)."
         }
 
         var draftPath = resolveGgufReadablePath(draftModel, isDraft = true)

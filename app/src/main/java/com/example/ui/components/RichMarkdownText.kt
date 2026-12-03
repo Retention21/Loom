@@ -9,8 +9,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,11 +31,13 @@ import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.MonoCodeStyle
@@ -294,7 +294,6 @@ private fun MarkdownBlockItem(
  * - Active trailing word slices animate strictly inside [Modifier.graphicsLayer] via [Animatable]
  *   alpha + API 31+ GPU [BlurEffect], causing zero recompositions and zero relayouts per frame.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SweepRevealText(
     annotated: AnnotatedString,
@@ -336,7 +335,7 @@ fun SweepRevealText(
                     Spacer(modifier = Modifier.height(6.dp))
                 }
             } else {
-                FlowRow(modifier = Modifier.fillMaxWidth()) {
+                WrapWordsLayout(modifier = Modifier.fillMaxWidth()) {
                     line.words.forEachIndexed { localIdx, slice ->
                         val globalIdx = line.globalStartIndex + localIdx
                         key(globalIdx) {
@@ -351,6 +350,51 @@ fun SweepRevealText(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WrapWordsLayout(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        content = content,
+        modifier = modifier,
+    ) { measurables, constraints ->
+        val maxWidth = constraints.maxWidth
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val placeables = measurables.map { it.measure(childConstraints) }
+
+        val positionsX = IntArray(placeables.size)
+        val positionsY = IntArray(placeables.size)
+        var currentX = 0
+        var currentY = 0
+        var lineHeight = 0
+        var layoutWidth = 0
+
+        for (i in placeables.indices) {
+            val placeable = placeables[i]
+            if (currentX > 0 && maxWidth != Constraints.Infinity && currentX + placeable.width > maxWidth) {
+                layoutWidth = maxOf(layoutWidth, currentX)
+                currentX = 0
+                currentY += lineHeight
+                lineHeight = 0
+            }
+            positionsX[i] = currentX
+            positionsY[i] = currentY
+            currentX += placeable.width
+            lineHeight = maxOf(lineHeight, placeable.height)
+        }
+        layoutWidth = maxOf(layoutWidth, currentX)
+        val totalWidth = layoutWidth.coerceIn(constraints.minWidth, maxWidth)
+        val totalHeight = (currentY + lineHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
+
+        layout(totalWidth, totalHeight) {
+            for (i in placeables.indices) {
+                placeables[i].placeRelative(positionsX[i], positionsY[i])
             }
         }
     }
