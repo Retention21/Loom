@@ -88,7 +88,7 @@ fun ModelAndTuningSheet(
     var selectedTab by remember { mutableIntStateOf(initialTab) }
 
     LaunchedEffect(selectedTab) {
-        if (selectedTab == 1) {
+        if (selectedTab == 1 || selectedTab == 2) {
             onRefreshShaderCache()
         }
     }
@@ -101,23 +101,22 @@ fun ModelAndTuningSheet(
                 .padding(bottom = 24.dp),
         ) {
             LoomSegmentedRow(
-                items = listOf("Models & Engine", "Tuning"),
+                items = listOf("Models & Engine", "Tuning & Sampling", "Advanced"),
                 selectedIndex = selectedTab,
                 onSelect = { selectedTab = it },
+                testTags = listOf("tab_models", "tab_tuning", "tab_advanced"),
             )
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            val activeDraftModel = models.firstOrNull { it.role == ModelRole.DRAFT && it.isActiveForRole }
             val activeChatModel = modelState.loadedModel
                 ?: models.firstOrNull { it.role == ModelRole.CHAT && it.isActiveForRole }
-            if (selectedTab == 0) {
-                ModelsTabContent(
+
+            when (selectedTab) {
+                0 -> ModelsTabContent(
                     models = models,
                     modelState = modelState,
                     tuning = tuning,
-                    activeChatModelBytes = activeChatModel?.fileSizeBytes,
-                    activeDraftModel = activeDraftModel,
                     isImporting = isImporting,
                     importProgress = importProgress,
                     importFileName = importFileName,
@@ -128,13 +127,14 @@ fun ModelAndTuningSheet(
                     onUnloadModel = onUnloadModel,
                     onDeleteModel = onDeleteModel,
                 )
-            } else {
-                TuningTabContent(
+                1 -> TuningTabContent(
+                    tuning = tuning,
+                    activeChatModelBytes = activeChatModel?.fileSizeBytes,
+                    onUpdateTuning = onUpdateTuning,
+                )
+                else -> AdvancedTabContent(
                     tuning = tuning,
                     modelState = modelState,
-                    activeChatModelBytes = activeChatModel?.fileSizeBytes,
-                    activeDraftModelBytes = activeDraftModel?.fileSizeBytes,
-                    activeDraftModelName = activeDraftModel?.displayName,
                     shaderCacheSizeBytes = shaderCacheSizeBytes,
                     onUpdateTuning = onUpdateTuning,
                     onReloadActiveModel = onReloadActiveModel,
@@ -152,8 +152,6 @@ private fun ModelsTabContent(
     models: List<ImportedModelEntity>,
     modelState: ActiveModelState,
     tuning: InferenceTuningConfig,
-    activeChatModelBytes: Long?,
-    activeDraftModel: ImportedModelEntity?,
     isImporting: Boolean,
     importProgress: Float,
     importFileName: String,
@@ -164,9 +162,7 @@ private fun ModelsTabContent(
     onUnloadModel: () -> Unit,
     onDeleteModel: (ImportedModelEntity) -> Unit,
 ) {
-    val context = LocalContext.current
     val isKleidiaiEnabled = tuning.enableKleidiai
-    val (totalRamMb, availRamMb) = remember { ContextRamPredictor.queryDeviceTotalRamMb(context) }
 
     Column(
         modifier = Modifier
@@ -200,61 +196,6 @@ private fun ModelsTabContent(
                 LoomIcon(LoomIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = LoomTheme.colors.primary)
                 Spacer(modifier = Modifier.width(4.dp))
                 LoomText("Lore", style = LoomTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            LoomOutlinedButton(
-                onClick = { onImportModel(ModelRole.DRAFT) },
-                enabled = !isImporting,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("import_draft_model_button"),
-            ) {
-                LoomIcon(LoomIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = LoomTheme.colors.primary)
-                Spacer(modifier = Modifier.width(4.dp))
-                LoomText("Draft", style = LoomTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
-        if (activeDraftModel != null && tuning.enableSpeculativeDecoding) {
-            val combinedEst = remember(
-                tuning.chatContextLength,
-                tuning.halfKvCache,
-                activeChatModelBytes,
-                activeDraftModel.fileSizeBytes,
-                totalRamMb,
-                availRamMb,
-            ) {
-                ContextRamPredictor.predictWithDraftModel(
-                    requestedContext = tuning.chatContextLength,
-                    halfKvCache = tuning.halfKvCache,
-                    targetModelSizeBytes = activeChatModelBytes,
-                    draftModelSizeBytes = activeDraftModel.fileSizeBytes,
-                    totalDeviceRamMb = totalRamMb,
-                    availableDeviceRamMb = availRamMb,
-                )
-            }
-            val bannerColor = when (combinedEst.riskLevel) {
-                RamRiskLevel.LIGHT -> RamLightGreen
-                RamRiskLevel.MID -> RamMidOrange
-                RamRiskLevel.HEAVY -> RamHeavyRed
-            }
-            LoomSurface(
-                shape = RoundedCornerShape(14.dp),
-                color = bannerColor.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.4f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    LoomText(
-                        text = "Speculative Dual-Residency: ${activeDraftModel.displayName} (~${combinedEst.totalPredictedMb} MB)",
-                        style = LoomTheme.typography.labelMedium,
-                        color = bannerColor,
-                    )
-                    LoomText(
-                        text = combinedEst.justification,
-                        style = LoomTheme.typography.bodySmall,
-                        color = LoomTheme.colors.onSurfaceVariant,
-                    )
-                }
             }
         }
 
@@ -383,14 +324,12 @@ private fun ModelConfigCard(
                     .horizontalScroll(rememberScrollState()),
             ) {
                 ModelRole.entries.forEach { role ->
-                    val roleEnabled = role != ModelRole.DRAFT || model.format == ModelFormat.GGUF
                     LoomFilterChip(
                         selected = model.role == role && model.isActiveForRole,
-                        enabled = roleEnabled,
                         onClick = { onAssignRole(role) },
                         label = {
                             LoomText(
-                                text = if (role == ModelRole.DRAFT) "Draft (GGUF)" else role.displayName,
+                                text = role.displayName,
                                 style = LoomTheme.typography.labelMedium,
                             )
                         },
@@ -496,25 +435,13 @@ private fun ModelConfigCard(
 @Composable
 private fun TuningTabContent(
     tuning: InferenceTuningConfig,
-    modelState: ActiveModelState,
     activeChatModelBytes: Long?,
-    activeDraftModelBytes: Long?,
-    activeDraftModelName: String?,
-    shaderCacheSizeBytes: Long,
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
-    onReloadActiveModel: () -> Unit,
-    onClearShaderCache: () -> Unit,
-    onOpenBenchmark: () -> Unit,
-    onOpenTechnicalLogs: () -> Unit,
 ) {
     val context = LocalContext.current
     var systemPromptDraft by remember(tuning.systemPrompt) { mutableStateOf(tuning.systemPrompt) }
     var infoDialog by remember { mutableStateOf<TuningInfoDialogData?>(null) }
-    var advancedExpanded by remember { mutableStateOf(false) }
 
-    val cpuProfile = remember { CpuTopologyHelper.detectedProfile }
-    val socProfile = remember { SocCapabilityDetector.detectedProfile }
-    val nativeKleidiaiPresent = remember { LoomKleidiaiBridge.hasKleidiaiKernels() }
     val (totalRamMb, availRamMb) = remember { ContextRamPredictor.queryDeviceTotalRamMb(context) }
 
     val selectedEstimate = remember(
@@ -538,10 +465,6 @@ private fun TuningTabContent(
         RamRiskLevel.MID -> RamMidOrange
         RamRiskLevel.HEAVY -> RamHeavyRed
     }
-
-    val needsKleidiaiReload = modelState.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP &&
-        modelState.loadedWithKleidiai != null &&
-        modelState.loadedWithKleidiai != tuning.enableKleidiai
 
     Column(
         modifier = Modifier
@@ -888,9 +811,9 @@ private fun TuningTabContent(
         LoomHorizontalDivider()
 
         SectionHeaderWithInfo(
-            title = "Theme & Display",
-            infoTitle = "Adaptive Display & Custom Theme",
-            infoBody = "Adaptive 120 Hz runs animations up to 120 Hz while idle and drops to 60 Hz during active generation to avoid GPU/display memory-bandwidth contention. Custom colors apply whenever Dynamic Color is disabled.",
+            title = "Theme & Custom Color",
+            infoTitle = "Theme & Palette",
+            infoBody = "Select your theme mode and custom seed color swatch.",
             onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
         )
 
@@ -909,32 +832,9 @@ private fun TuningTabContent(
             }
         }
 
-        CompactSwitchRow(
-            title = "Dynamic Color",
-            valueLabel = if (tuning.dynamicColor) "Wallpaper" else "Custom",
-            checked = tuning.dynamicColor,
-            onCheckedChange = { checked -> onUpdateTuning { it.copy(dynamicColor = checked) } },
-        )
-
-        if (!tuning.dynamicColor) {
-            ThemeColorPickerCard(
-                currentHex = tuning.customThemeSeedHex,
-                onSelectHex = { hex -> onUpdateTuning { it.copy(customThemeSeedHex = hex) } },
-            )
-        }
-
-        CompactSwitchRow(
-            title = "Adaptive 120 Hz Display",
-            valueLabel = if (tuning.adaptiveHighRefreshRate) "120/60 Hz" else "OS Default",
-            checked = tuning.adaptiveHighRefreshRate,
-            onCheckedChange = { checked -> onUpdateTuning { it.copy(adaptiveHighRefreshRate = checked) } },
-            onShowInfo = {
-                infoDialog = TuningInfoDialogData(
-                    title = "Adaptive 120 Hz / 60 Hz",
-                    body = "Keeps UI silky smooth at up to 120 Hz while scrolling and reading, and switches down to 60 Hz during model loading and active token decoding to reduce thermal load and protect tok/s.",
-                )
-            },
-            modifier = Modifier.testTag("adaptive_refresh_switch"),
+        ThemeColorPickerCard(
+            currentHex = tuning.customThemeSeedHex,
+            onSelectHex = { hex -> onUpdateTuning { it.copy(customThemeSeedHex = hex) } },
         )
 
         CompactSwitchRow(
@@ -944,34 +844,63 @@ private fun TuningTabContent(
             onCheckedChange = { checked -> onUpdateTuning { it.copy(showTelemetryStrip = checked) } },
             modifier = Modifier.testTag("telemetry_strip_switch"),
         )
+    }
 
-        CompactSwitchRow(
-            title = "Auto-Unload on Background",
-            valueLabel = if (tuning.unloadOnBackground) "Enabled" else "Off",
-            checked = tuning.unloadOnBackground,
-            onCheckedChange = { checked -> onUpdateTuning { it.copy(unloadOnBackground = checked) } },
+    infoDialog?.let { info ->
+        LoomAlertDialog(
+            onDismissRequest = { infoDialog = null },
+            title = { LoomText(info.title, style = LoomTheme.typography.titleLarge) },
+            text = { LoomText(info.body, style = LoomTheme.typography.bodyMedium) },
+            confirmButton = {
+                LoomTextButton(onClick = { infoDialog = null }) {
+                    LoomText("Got it", style = LoomTheme.typography.labelLarge)
+                }
+            },
         )
+    }
+}
 
-        LoomHorizontalDivider()
+@Composable
+private fun AdvancedTabContent(
+    tuning: InferenceTuningConfig,
+    modelState: ActiveModelState,
+    shaderCacheSizeBytes: Long,
+    onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
+    onReloadActiveModel: () -> Unit,
+    onClearShaderCache: () -> Unit,
+    onOpenBenchmark: () -> Unit,
+    onOpenTechnicalLogs: () -> Unit,
+) {
+    var infoDialog by remember { mutableStateOf<TuningInfoDialogData?>(null) }
+    val cpuProfile = remember { CpuTopologyHelper.detectedProfile }
+    val socProfile = remember { SocCapabilityDetector.detectedProfile }
+    val nativeKleidiaiPresent = remember { LoomKleidiaiBridge.hasKleidiaiKernels() }
 
+    val needsKleidiaiReload = modelState.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP &&
+        modelState.loadedWithKleidiai != null &&
+        modelState.loadedWithKleidiai != tuning.enableKleidiai
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         LoomSurface(
-            onClick = { advancedExpanded = !advancedExpanded },
             shape = RoundedCornerShape(14.dp),
             color = LoomTheme.colors.surfaceContainerHigh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("advanced_section_header"),
+            modifier = Modifier.fillMaxWidth(),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    LoomText("Advanced · SoC & Kernels", style = LoomTheme.typography.titleSmall)
+                    LoomText("SoC Hardware & Optimizations", style = LoomTheme.typography.titleSmall)
                     LoomText(
                         text = socProfile.activeOptimizationsSummary(
                             kleidiaiEnabled = tuning.enableKleidiai,
-                            adaptive120HzEnabled = tuning.adaptiveHighRefreshRate,
+                            adaptive120HzEnabled = false,
                         ),
                         style = LoomTheme.typography.labelSmall,
                         color = LoomTheme.colors.primary,
@@ -988,7 +917,7 @@ private fun TuningTabContent(
                                 nativeKleidiaiVerified = nativeKleidiaiPresent,
                                 runtimeActiveKleidiai = modelState.loadedWithKleidiai,
                                 lastDiagnosticError = LoomKleidiaiBridge.lastDiagnosticError,
-                                adaptive120HzEnabled = tuning.adaptiveHighRefreshRate,
+                                adaptive120HzEnabled = false,
                             ),
                         )
                     },
@@ -1000,339 +929,278 @@ private fun TuningTabContent(
                         modifier = Modifier.size(18.dp),
                     )
                 }
-                LoomIcon(
-                    imageVector = if (advancedExpanded) LoomIcons.ExpandLess else LoomIcons.ExpandMore,
-                    contentDescription = "Expand advanced settings",
-                    modifier = Modifier.size(20.dp),
-                )
             }
         }
 
-        if (advancedExpanded) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(horizontal = 4.dp),
-            ) {
-                CompactSwitchRow(
-                    title = "KleidiAI Acceleration (GGUF)",
-                    valueLabel = if (tuning.enableKleidiai) "NDK KleidiAI" else "NEON",
-                    checked = tuning.enableKleidiai,
-                    onCheckedChange = { checked -> onUpdateTuning { it.copy(enableKleidiai = checked) } },
-                    onShowInfo = {
-                        infoDialog = TuningInfoDialogData(
-                            title = "ARM KleidiAI Micro-Kernels",
-                            body = "Uses Loom's custom NDK build of llama.cpp with ARM KleidiAI (DotProd, i8mm, SVE, SME/SME2 runtime HWCAP dispatch) for faster quantized matmul and weight repacking. Turning this off reverts to standard NEON. Auto-applies on your next message or via the Reload button.",
-                        )
-                    },
-                    modifier = Modifier.testTag("kleidiai_switch"),
+        CompactSwitchRow(
+            title = "KleidiAI Acceleration (GGUF)",
+            valueLabel = if (tuning.enableKleidiai) "NDK KleidiAI" else "NEON",
+            checked = tuning.enableKleidiai,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(enableKleidiai = checked) } },
+            onShowInfo = {
+                infoDialog = TuningInfoDialogData(
+                    title = "ARM KleidiAI Micro-Kernels",
+                    body = "Uses Loom's custom NDK build of llama.cpp with ARM KleidiAI (DotProd, i8mm, SVE, SME/SME2 runtime HWCAP dispatch) for faster quantized matmul and weight repacking. Turning this off reverts to standard NEON. Auto-applies on your next message or via the Reload button.",
                 )
+            },
+            modifier = Modifier.testTag("kleidiai_switch"),
+        )
 
-                if (needsKleidiaiReload) {
-                    LoomFilledTonalButton(
-                        onClick = onReloadActiveModel,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("reload_kleidiai_button"),
-                    ) {
-                        LoomIcon(LoomIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        LoomText("Reload Now (Auto-Reloads on Send)", style = LoomTheme.typography.labelLarge)
-                    }
-                }
+        if (needsKleidiaiReload) {
+            LoomFilledTonalButton(
+                onClick = onReloadActiveModel,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("reload_kleidiai_button"),
+            ) {
+                LoomIcon(LoomIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                LoomText("Reload Now (Auto-Reloads on Send)", style = LoomTheme.typography.labelLarge)
+            }
+        }
 
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            LoomText(
-                                text = "CPU Threads: ${tuning.cpuThreads} / ${cpuProfile.totalCores}",
-                                style = LoomTheme.typography.bodyMedium,
-                            )
-                            LoomIconButton(
-                                onClick = {
-                                    infoDialog = TuningInfoDialogData(
-                                        title = "CPU Threads",
-                                        body = "Controls llama.cpp thread count and matches PerformanceHintManager hints. LiteRT-LM runs strictly on GPU OpenCL. Detected ${cpuProfile.bigCoreCount} performance cores.",
-                                    )
-                                },
-                            ) {
-                                LoomIcon(
-                                    imageVector = LoomIcons.Info,
-                                    contentDescription = "CPU threads info",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                        LoomFilterChip(
-                            selected = tuning.cpuThreads == cpuProfile.bigCoreCount,
-                            onClick = { onUpdateTuning { it.copy(cpuThreads = cpuProfile.bigCoreCount) } },
-                            label = { LoomText("Big (${cpuProfile.bigCoreCount})", style = LoomTheme.typography.labelMedium) },
-                            modifier = Modifier.testTag("match_big_cores_chip"),
-                        )
-                    }
-                    LoomSlider(
-                        value = tuning.cpuThreads.toFloat(),
-                        onValueChange = { v -> onUpdateTuning { it.copy(cpuThreads = v.roundToInt()) } },
-                        valueRange = 1f..8f,
-                        steps = 6,
-                        modifier = Modifier.testTag("cpu_threads_slider"),
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        LoomText(
-                            text = "Prompt Batch Size (n_batch): ${tuning.batchSize}",
-                            style = LoomTheme.typography.bodyMedium,
-                        )
-                        LoomIconButton(
-                            onClick = {
-                                infoDialog = TuningInfoDialogData(
-                                    title = "Prompt Batch & Micro-Batch (n_batch / n_ubatch)",
-                                    body = "Controls logical and physical prompt-processing chunk size in llama.cpp. Larger n_batch improves prompt prefill tok/s at modest RAM scratchpad cost; n_ubatch (must be <= n_batch) tunes L2 cache residency.",
-                                )
-                            },
-                        ) {
-                            LoomIcon(
-                                imageVector = LoomIcons.Info,
-                                contentDescription = "Batch size info",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        listOf(128, 256, 512, 1024).forEach { b ->
-                            LoomFilterChip(
-                                selected = tuning.batchSize == b,
-                                onClick = {
-                                    onUpdateTuning {
-                                        it.copy(
-                                            batchSize = b,
-                                            ubatchSize = it.ubatchSize.coerceAtMost(b),
-                                        )
-                                    }
-                                },
-                                label = { LoomText("$b", style = LoomTheme.typography.labelMedium) },
-                                modifier = Modifier.testTag("batch_chip_$b"),
-                            )
-                        }
-                    }
+        Column {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     LoomText(
-                        text = "Physical Micro-Batch (n_ubatch): ${tuning.effectiveUbatchSize(tuning.chatContextLength)}",
+                        text = "CPU Threads: ${tuning.cpuThreads} / ${cpuProfile.totalCores}",
                         style = LoomTheme.typography.bodyMedium,
                     )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                    ) {
-                        listOf(64, 128, 256, 512).forEach { ub ->
-                            val enabled = ub <= tuning.effectiveBatchSize(tuning.chatContextLength)
-                            LoomFilterChip(
-                                selected = tuning.ubatchSize == ub,
-                                enabled = enabled,
-                                onClick = { onUpdateTuning { it.copy(ubatchSize = ub) } },
-                                label = { LoomText("$ub", style = LoomTheme.typography.labelMedium) },
-                                modifier = Modifier.testTag("ubatch_chip_$ub"),
+                    LoomIconButton(
+                        onClick = {
+                            infoDialog = TuningInfoDialogData(
+                                title = "CPU Threads",
+                                body = "Controls llama.cpp thread count and matches PerformanceHintManager hints. LiteRT-LM runs strictly on GPU OpenCL. Detected ${cpuProfile.bigCoreCount} performance cores.",
                             )
-                        }
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        LoomText("FlashAttention (GGUF)", style = LoomTheme.typography.bodyMedium)
-                        LoomIconButton(
-                            onClick = {
-                                infoDialog = TuningInfoDialogData(
-                                    title = "FlashAttention",
-                                    body = "Replaces standard quadratic attention scratch buffers with tiled FlashAttention in llama.cpp, reducing long-context RAM spikes.",
-                                )
-                            },
-                        ) {
-                            LoomIcon(
-                                imageVector = LoomIcons.Info,
-                                contentDescription = "FlashAttention info",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    LoomSegmentedRow(
-                        items = FlashAttentionMode.entries.map { it.label },
-                        selectedIndex = FlashAttentionMode.entries.indexOf(tuning.flashAttentionMode).coerceAtLeast(0),
-                        onSelect = { idx ->
-                            val mode = FlashAttentionMode.entries[idx]
-                            onUpdateTuning { it.copy(flashAttentionMode = mode) }
                         },
-                        testTags = FlashAttentionMode.entries.map { "flash_attn_${it.name.lowercase()}" },
-                    )
-                }
-
-                CompactSwitchRow(
-                    title = "Static Prefix & Prompt Caching",
-                    valueLabel = if (tuning.enablePrefixCaching) "Active" else "Reset",
-                    checked = tuning.enablePrefixCaching,
-                    onCheckedChange = { checked -> onUpdateTuning { it.copy(enablePrefixCaching = checked) } },
-                    onShowInfo = {
-                        infoDialog = TuningInfoDialogData(
-                            title = "Static Prefix & Prompt Caching",
-                            body = "Preserves evaluated KV-cache prefixes for invariant system prompts and unchanged conversation turns across messages so follow-up TTFT drops sharply.",
-                        )
-                    },
-                    modifier = Modifier.testTag("prefix_caching_switch"),
-                )
-
-                CompactSwitchRow(
-                    title = "Speculative Decoding (GGUF)",
-                    valueLabel = if (tuning.enableSpeculativeDecoding) "On (k=${tuning.speculativeDraftTokens})" else "Off",
-                    checked = tuning.enableSpeculativeDecoding,
-                    onCheckedChange = { checked -> onUpdateTuning { it.copy(enableSpeculativeDecoding = checked) } },
-                    onShowInfo = {
-                        infoDialog = TuningInfoDialogData(
-                            title = "Speculative Decoding (GGUF)",
-                            body = "Pairs your main GGUF Chat Model with an opt-in small GGUF Draft Model assigned in the Models tab using native C++ llama.cpp batched target verification.",
-                        )
-                    },
-                    modifier = Modifier.testTag("speculative_decoding_switch"),
-                )
-
-                if (tuning.enableSpeculativeDecoding) {
-                    LabeledSliderRow(
-                        label = "Draft Tokens (k)",
-                        valueText = "${tuning.speculativeDraftTokens}",
-                        value = tuning.speculativeDraftTokens.toFloat(),
-                        onValueChange = { v ->
-                            onUpdateTuning { it.copy(speculativeDraftTokens = v.roundToInt().coerceIn(2, 8)) }
-                        },
-                        valueRange = 2f..8f,
-                        onShowInfo = null,
-                        sliderTag = "speculative_draft_tokens_slider",
-                    )
-                    if (activeDraftModelName != null && activeDraftModelBytes != null) {
-                        val dualEst = ContextRamPredictor.predictWithDraftModel(
-                            requestedContext = tuning.chatContextLength,
-                            halfKvCache = tuning.halfKvCache,
-                            targetModelSizeBytes = activeChatModelBytes,
-                            draftModelSizeBytes = activeDraftModelBytes,
-                            totalDeviceRamMb = totalRamMb,
-                            availableDeviceRamMb = availRamMb,
-                        )
-                        LoomText(
-                            text = "Draft: $activeDraftModelName · Combined Est: ~${dualEst.totalPredictedMb} MB (${dualEst.riskLevel.name})",
-                            style = LoomTheme.typography.bodySmall,
-                            color = LoomTheme.colors.onSurfaceVariant,
-                        )
-                    } else {
-                        LoomText(
-                            text = "Assign an opt-in GGUF model to the Draft slot in Models & Engine to activate.",
-                            style = LoomTheme.typography.bodySmall,
-                            color = LoomTheme.colors.secondary,
-                        )
-                    }
-                }
-
-                CompactSwitchRow(
-                    title = "Force FP16 GPU Activations",
-                    valueLabel = if (tuning.useFp16Activations) "FP16" else "Metadata",
-                    checked = tuning.useFp16Activations,
-                    onCheckedChange = { checked -> onUpdateTuning { it.copy(useFp16Activations = checked) } },
-                    onShowInfo = {
-                        infoDialog = TuningInfoDialogData(
-                            title = "Force FP16 GPU Activations",
-                            body = "LiteRT-LM OpenCL override. Off by default to respect model metadata; enable only if your GPU achieves higher throughput with FP16 activations.",
-                        )
-                    },
-                    modifier = Modifier.testTag("fp16_activations_switch"),
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
                     ) {
-                        Column {
-                            LoomText("Inference Shader Cache", style = LoomTheme.typography.bodyMedium)
-                            LoomText(
-                                text = if (shaderCacheSizeBytes == 0L) "0 B" else TelemetryHelper.formatBytes(shaderCacheSizeBytes),
-                                style = LoomTheme.typography.labelSmall,
-                                color = LoomTheme.colors.onSurfaceVariant,
-                            )
-                        }
-                        LoomIconButton(
-                            onClick = {
-                                infoDialog = TuningInfoDialogData(
-                                    title = "Inference-Only Caching",
-                                    body = "Loom caches only compiled GPU OpenCL shader/weight artifacts in litertlm_cache to speed up subsequent model loads; temporary app clutter is automatically pruned.",
-                                )
-                            },
-                        ) {
-                            LoomIcon(
-                                imageVector = LoomIcons.Info,
-                                contentDescription = "Shader cache info",
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                    LoomOutlinedButton(
-                        onClick = onClearShaderCache,
-                        enabled = shaderCacheSizeBytes > 0L,
-                        modifier = Modifier.testTag("clear_shader_cache_button"),
-                    ) {
-                        LoomText("Clear", style = LoomTheme.typography.labelLarge)
+                        LoomIcon(
+                            imageVector = LoomIcons.Info,
+                            contentDescription = "CPU threads info",
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
+                LoomFilterChip(
+                    selected = tuning.cpuThreads == cpuProfile.bigCoreCount,
+                    onClick = { onUpdateTuning { it.copy(cpuThreads = cpuProfile.bigCoreCount) } },
+                    label = { LoomText("Big (${cpuProfile.bigCoreCount})", style = LoomTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("match_big_cores_chip"),
+                )
+            }
+            LoomSlider(
+                value = tuning.cpuThreads.toFloat(),
+                onValueChange = { v -> onUpdateTuning { it.copy(cpuThreads = v.roundToInt()) } },
+                valueRange = 1f..8f,
+                steps = 6,
+                modifier = Modifier.testTag("cpu_threads_slider"),
+            )
+        }
 
-                LoomFilledTonalButton(
-                    onClick = onOpenBenchmark,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_benchmark_button"),
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                LoomText(
+                    text = "Prompt Batch Size (n_batch): ${tuning.batchSize}",
+                    style = LoomTheme.typography.bodyMedium,
+                )
+                LoomIconButton(
+                    onClick = {
+                        infoDialog = TuningInfoDialogData(
+                            title = "Prompt Batch & Micro-Batch (n_batch / n_ubatch)",
+                            body = "Controls logical and physical prompt-processing chunk size in llama.cpp. Larger n_batch improves prompt prefill tok/s at modest RAM scratchpad cost; n_ubatch (must be <= n_batch) tunes L2 cache residency.",
+                        )
+                    },
                 ) {
                     LoomIcon(
-                        imageVector = LoomIcons.Speed,
-                        contentDescription = null,
+                        imageVector = LoomIcons.Info,
+                        contentDescription = "Batch size info",
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    LoomText("Open Benchmarking Suite", style = LoomTheme.typography.labelLarge)
-                }
-
-                LoomFilledTonalButton(
-                    onClick = onOpenTechnicalLogs,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_technical_logs_button"),
-                ) {
-                    LoomIcon(
-                        imageVector = LoomIcons.Terminal,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    LoomText("Inspect Technical Runtime Logs", style = LoomTheme.typography.labelLarge)
                 }
             }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(128, 256, 512, 1024).forEach { b ->
+                    LoomFilterChip(
+                        selected = tuning.batchSize == b,
+                        onClick = {
+                            onUpdateTuning {
+                                it.copy(
+                                    batchSize = b,
+                                    ubatchSize = it.ubatchSize.coerceAtMost(b),
+                                )
+                            }
+                        },
+                        label = { LoomText("$b", style = LoomTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("batch_chip_$b"),
+                    )
+                }
+            }
+            LoomText(
+                text = "Physical Micro-Batch (n_ubatch): ${tuning.effectiveUbatchSize(tuning.chatContextLength)}",
+                style = LoomTheme.typography.bodyMedium,
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(64, 128, 256, 512).forEach { ub ->
+                    val enabled = ub <= tuning.effectiveBatchSize(tuning.chatContextLength)
+                    LoomFilterChip(
+                        selected = tuning.ubatchSize == ub,
+                        enabled = enabled,
+                        onClick = { onUpdateTuning { it.copy(ubatchSize = ub) } },
+                        label = { LoomText("$ub", style = LoomTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("ubatch_chip_$ub"),
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                LoomText("FlashAttention (GGUF)", style = LoomTheme.typography.bodyMedium)
+                LoomIconButton(
+                    onClick = {
+                        infoDialog = TuningInfoDialogData(
+                            title = "FlashAttention",
+                            body = "Replaces standard quadratic attention scratch buffers with tiled FlashAttention in llama.cpp, reducing long-context RAM spikes.",
+                        )
+                    },
+                ) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Info,
+                        contentDescription = "FlashAttention info",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            LoomSegmentedRow(
+                items = FlashAttentionMode.entries.map { it.label },
+                selectedIndex = FlashAttentionMode.entries.indexOf(tuning.flashAttentionMode).coerceAtLeast(0),
+                onSelect = { idx ->
+                    val mode = FlashAttentionMode.entries[idx]
+                    onUpdateTuning { it.copy(flashAttentionMode = mode) }
+                },
+                testTags = FlashAttentionMode.entries.map { "flash_attn_${it.name.lowercase()}" },
+            )
+        }
+
+        CompactSwitchRow(
+            title = "Static Prefix & Prompt Caching",
+            valueLabel = if (tuning.enablePrefixCaching) "Active" else "Reset",
+            checked = tuning.enablePrefixCaching,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(enablePrefixCaching = checked) } },
+            onShowInfo = {
+                infoDialog = TuningInfoDialogData(
+                    title = "Static Prefix & Prompt Caching",
+                    body = "Preserves evaluated KV-cache prefixes for invariant system prompts and unchanged conversation turns across messages so follow-up TTFT drops sharply.",
+                )
+            },
+            modifier = Modifier.testTag("prefix_caching_switch"),
+        )
+
+        CompactSwitchRow(
+            title = "Force FP16 GPU Activations",
+            valueLabel = if (tuning.useFp16Activations) "FP16" else "Metadata",
+            checked = tuning.useFp16Activations,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(useFp16Activations = checked) } },
+            onShowInfo = {
+                infoDialog = TuningInfoDialogData(
+                    title = "Force FP16 GPU Activations",
+                    body = "LiteRT-LM OpenCL override. Off by default to respect model metadata; enable only if your GPU achieves higher throughput with FP16 activations.",
+                )
+            },
+            modifier = Modifier.testTag("fp16_activations_switch"),
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                Column {
+                    LoomText("Inference Shader Cache", style = LoomTheme.typography.bodyMedium)
+                    LoomText(
+                        text = if (shaderCacheSizeBytes == 0L) "0 B" else TelemetryHelper.formatBytes(shaderCacheSizeBytes),
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
+                    )
+                }
+                LoomIconButton(
+                    onClick = {
+                        infoDialog = TuningInfoDialogData(
+                            title = "Inference-Only Caching",
+                            body = "Loom caches only compiled GPU OpenCL shader/weight artifacts in litertlm_cache to speed up subsequent model loads; temporary app clutter is automatically pruned.",
+                        )
+                    },
+                ) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Info,
+                        contentDescription = "Shader cache info",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            LoomOutlinedButton(
+                onClick = onClearShaderCache,
+                enabled = shaderCacheSizeBytes > 0L,
+                modifier = Modifier.testTag("clear_shader_cache_button"),
+            ) {
+                LoomText("Clear", style = LoomTheme.typography.labelLarge)
+            }
+        }
+
+        LoomFilledTonalButton(
+            onClick = onOpenBenchmark,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("open_benchmark_button"),
+        ) {
+            LoomIcon(
+                imageVector = LoomIcons.Speed,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LoomText("Open Benchmarking Suite", style = LoomTheme.typography.labelLarge)
+        }
+
+        LoomFilledTonalButton(
+            onClick = onOpenTechnicalLogs,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("open_technical_logs_button"),
+        ) {
+            LoomIcon(
+                imageVector = LoomIcons.Terminal,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            LoomText("Inspect Technical Runtime Logs", style = LoomTheme.typography.labelLarge)
         }
     }
 

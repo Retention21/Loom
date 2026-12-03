@@ -28,7 +28,7 @@ data class SocCapabilityProfile(
 
     fun activeOptimizationsSummary(
         kleidiaiEnabled: Boolean,
-        adaptive120HzEnabled: Boolean,
+        adaptive120HzEnabled: Boolean = true,
     ): String {
         val isaList = buildList {
             if (supportsI8mm) add("I8MM")
@@ -57,7 +57,7 @@ data class SocCapabilityProfile(
         nativeKleidiaiVerified: Boolean,
         runtimeActiveKleidiai: Boolean?,
         lastDiagnosticError: String?,
-        adaptive120HzEnabled: Boolean,
+        adaptive120HzEnabled: Boolean = true,
     ): String = buildString {
         appendLine("SoC: $socLabel ($archAbi)")
         appendLine(

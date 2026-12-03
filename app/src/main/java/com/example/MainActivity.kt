@@ -32,13 +32,10 @@ class MainActivity : ComponentActivity() {
             val modelState by viewModel.modelState.collectAsStateWithLifecycle()
             val lifecycleOwner = LocalLifecycleOwner.current
 
-            val isModelBusy = uiState.isGenerating || modelState.isLoading || uiState.isUpdatingLorebook
+            val isGenerating = uiState.isGenerating
 
-            LaunchedEffect(tuning.adaptiveHighRefreshRate, isModelBusy) {
-                applyAdaptiveRefreshRate(
-                    enabled = tuning.adaptiveHighRefreshRate,
-                    throttleForInference = isModelBusy,
-                )
+            LaunchedEffect(isGenerating) {
+                applyAdaptiveRefreshRate(isGenerating = isGenerating)
             }
 
             DisposableEffect(lifecycleOwner) {
@@ -55,7 +52,6 @@ class MainActivity : ComponentActivity() {
 
             PocketLmTheme(
                 themePreference = tuning.themePreference,
-                dynamicColor = tuning.dynamicColor,
                 customSeedHex = tuning.customThemeSeedHex,
             ) {
                 ChatScreen(viewModel = viewModel)
@@ -63,16 +59,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applyAdaptiveRefreshRate(
-        enabled: Boolean,
-        throttleForInference: Boolean,
-    ) {
+    private fun applyAdaptiveRefreshRate(isGenerating: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            val desiredRate = when {
-                !enabled -> View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT
-                throttleForInference -> 60f
-                else -> 120f
-            }
+            val desiredRate = if (isGenerating) 60f else 120f
             if (window.decorView.requestedFrameRate != desiredRate) {
                 window.decorView.requestedFrameRate = desiredRate
             }
@@ -93,15 +82,15 @@ class MainActivity : ComponentActivity() {
         }
         if (sameResolutionModes.size <= 1) return
 
-        val desiredModeId = if (!enabled) {
-            0
-        } else if (throttleForInference) {
+        val desiredModeId = if (isGenerating) {
+            // Adaptive during token inference: scale down to 60Hz mode to prioritize SoC computing
             (sameResolutionModes
                 .filter { it.refreshRate <= 61.5f }
                 .maxByOrNull { it.refreshRate }
                 ?: sameResolutionModes.minByOrNull { it.refreshRate })
                 ?.modeId ?: 0
         } else {
+            // Strictly force highest available refresh rate (120Hz or panel max) during idle/scrolling
             (sameResolutionModes
                 .filter { it.refreshRate <= 121.5f }
                 .maxByOrNull { it.refreshRate }

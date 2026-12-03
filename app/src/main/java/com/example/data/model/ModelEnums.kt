@@ -35,14 +35,12 @@ enum class HardwareBackend {
 
 enum class ModelRole {
     CHAT,
-    LOREBOOK,
-    DRAFT;
+    LOREBOOK;
 
     val displayName: String
         get() = when (this) {
             CHAT -> "Chat Model"
             LOREBOOK -> "Lorebook Model"
-            DRAFT -> "Draft Model"
         }
 }
 
@@ -82,7 +80,6 @@ data class BenchmarkRunConfig(
     val batchSize: Int = 512,
     val ubatchSize: Int = 512,
     val flashAttentionMode: FlashAttentionMode = FlashAttentionMode.AUTO,
-    val useSpeculativeDraft: Boolean = false,
 ) {
     fun clampedBatchSize(): Int = batchSize.coerceIn(64, contextLength.coerceAtLeast(128))
     fun clampedUbatchSize(): Int = ubatchSize.coerceIn(32, clampedBatchSize())
@@ -103,7 +100,6 @@ data class BenchmarkResult(
     val cpuThreads: Int,
     val halfKvCache: Boolean,
     val flashAttentionMode: FlashAttentionMode,
-    val speculativeUsed: Boolean,
     val prefillTokensPerSecond: Double,
     val decodeTokensPerSecond: Double,
     val timeToFirstTokenMs: Long,

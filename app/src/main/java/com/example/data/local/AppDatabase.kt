@@ -23,7 +23,8 @@ class PocketLmConverters {
     @TypeConverter fun toHardwareBackend(value: String): HardwareBackend = HardwareBackend.valueOf(value)
 
     @TypeConverter fun fromModelRole(value: ModelRole): String = value.name
-    @TypeConverter fun toModelRole(value: String): ModelRole = ModelRole.valueOf(value)
+    @TypeConverter fun toModelRole(value: String): ModelRole =
+        runCatching { ModelRole.valueOf(value) }.getOrDefault(ModelRole.CHAT)
 
     @TypeConverter fun fromMessageRole(value: MessageRole): String = value.name
     @TypeConverter fun toMessageRole(value: String): MessageRole = MessageRole.valueOf(value)

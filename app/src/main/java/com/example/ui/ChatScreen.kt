@@ -273,12 +273,8 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     }
 
     if (showBenchmarkSheet) {
-        val activeDraftModel = models.firstOrNull {
-            it.role == ModelRole.DRAFT && it.isActiveForRole
-        }
         BenchmarkSheet(
             models = models,
-            draftModel = activeDraftModel,
             tuning = tuning,
             progress = benchmarkProgress,
             results = benchmarkResults,

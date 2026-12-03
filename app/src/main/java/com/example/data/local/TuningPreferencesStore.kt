@@ -34,8 +34,6 @@ class TuningPreferencesStore(private val context: Context) {
         val UBATCH_SIZE = intPreferencesKey("ubatch_size")
         val FLASH_ATTN_MODE = stringPreferencesKey("flash_attention_mode")
         val ENABLE_PREFIX_CACHING = booleanPreferencesKey("enable_prefix_caching")
-        val ENABLE_SPECULATIVE = booleanPreferencesKey("enable_speculative_decoding")
-        val SPECULATIVE_DRAFT_TOKENS = intPreferencesKey("speculative_draft_tokens")
         val TEMPERATURE = floatPreferencesKey("temperature")
         val TOP_K = intPreferencesKey("top_k")
         val TOP_P = floatPreferencesKey("top_p")
@@ -52,11 +50,8 @@ class TuningPreferencesStore(private val context: Context) {
         val LOREBOOK_INTERVAL_N = intPreferencesKey("lorebook_interval_n")
         val LOREBOOK_BUDGET = intPreferencesKey("lorebook_token_budget")
         val LOREBOOK_RULES = stringPreferencesKey("lorebook_rules_prompt")
-        val UNLOAD_ON_BACKGROUND = booleanPreferencesKey("unload_on_background")
         val SHOW_TELEMETRY = booleanPreferencesKey("show_telemetry_strip")
-        val ADAPTIVE_HIGH_REFRESH = booleanPreferencesKey("adaptive_high_refresh_rate")
         val THEME_PREF = stringPreferencesKey("theme_preference")
-        val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val CUSTOM_THEME_HEX = stringPreferencesKey("custom_theme_seed_hex")
     }
 
@@ -84,8 +79,6 @@ class TuningPreferencesStore(private val context: Context) {
             ubatchSize = (prefs[Keys.UBATCH_SIZE] ?: 512).coerceIn(32, 4096),
             flashAttentionMode = flashAttn,
             enablePrefixCaching = prefs[Keys.ENABLE_PREFIX_CACHING] ?: true,
-            enableSpeculativeDecoding = prefs[Keys.ENABLE_SPECULATIVE] ?: false,
-            speculativeDraftTokens = (prefs[Keys.SPECULATIVE_DRAFT_TOKENS] ?: 4).coerceIn(2, 8),
             temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
             topK = prefs[Keys.TOP_K] ?: 40,
             topP = prefs[Keys.TOP_P] ?: 0.92f,
@@ -104,11 +97,8 @@ class TuningPreferencesStore(private val context: Context) {
             lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 50,
             lorebookTokenBudget = prefs[Keys.LOREBOOK_BUDGET] ?: 384,
             lorebookRulesPrompt = prefs[Keys.LOREBOOK_RULES] ?: DEFAULT_LOREBOOK_RULES,
-            unloadOnBackground = prefs[Keys.UNLOAD_ON_BACKGROUND] ?: true,
             showTelemetryStrip = prefs[Keys.SHOW_TELEMETRY] ?: true,
-            adaptiveHighRefreshRate = prefs[Keys.ADAPTIVE_HIGH_REFRESH] ?: true,
             themePreference = themePref,
-            dynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: true,
             customThemeSeedHex = prefs[Keys.CUSTOM_THEME_HEX] ?: "",
         )
     }
@@ -129,8 +119,6 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.UBATCH_SIZE] = updated.ubatchSize.coerceIn(32, 4096)
             prefs[Keys.FLASH_ATTN_MODE] = updated.flashAttentionMode.name
             prefs[Keys.ENABLE_PREFIX_CACHING] = updated.enablePrefixCaching
-            prefs[Keys.ENABLE_SPECULATIVE] = updated.enableSpeculativeDecoding
-            prefs[Keys.SPECULATIVE_DRAFT_TOKENS] = updated.speculativeDraftTokens.coerceIn(2, 8)
             prefs[Keys.TEMPERATURE] = updated.temperature
             prefs[Keys.TOP_K] = updated.topK
             prefs[Keys.TOP_P] = updated.topP
@@ -148,11 +136,8 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.LOREBOOK_INTERVAL_N] = updated.lorebookAutoIntervalN
             prefs[Keys.LOREBOOK_BUDGET] = updated.lorebookTokenBudget
             prefs[Keys.LOREBOOK_RULES] = updated.lorebookRulesPrompt
-            prefs[Keys.UNLOAD_ON_BACKGROUND] = updated.unloadOnBackground
             prefs[Keys.SHOW_TELEMETRY] = updated.showTelemetryStrip
-            prefs[Keys.ADAPTIVE_HIGH_REFRESH] = updated.adaptiveHighRefreshRate
             prefs[Keys.THEME_PREF] = updated.themePreference.name
-            prefs[Keys.DYNAMIC_COLOR] = updated.dynamicColor
             prefs[Keys.CUSTOM_THEME_HEX] = updated.customThemeSeedHex
         }
     }

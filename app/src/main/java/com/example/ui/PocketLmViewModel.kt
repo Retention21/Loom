@@ -181,10 +181,6 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 _snackbarEvents.tryEmit("Unsupported file. Please pick a .litertlm, .task, or .gguf model.")
                 return@launch
             }
-            if (targetRole == ModelRole.DRAFT && inspected.format != ModelFormat.GGUF) {
-                _snackbarEvents.tryEmit("Draft Model slot only supports .gguf models.")
-                return@launch
-            }
 
             val defaultEngine = when (inspected.format) {
                 ModelFormat.LITERT_LM -> InferenceEngineType.LITERT_LM
@@ -263,23 +259,12 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun assignModelRole(model: ImportedModelEntity, role: ModelRole) {
-        if (role == ModelRole.DRAFT && model.format != ModelFormat.GGUF) {
-            _snackbarEvents.tryEmit("Draft Model slot only supports .gguf models.")
-            return
-        }
         viewModelScope.launch {
             if (modelState.value.loadedModel?.id == model.id && role != ModelRole.CHAT) {
                 coordinator.unloadActiveModel()
             }
             repository.assignRoleAndActivate(model.id, role)
-            if (role == ModelRole.DRAFT &&
-                tuningConfig.value.enableSpeculativeDecoding &&
-                modelState.value.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP
-            ) {
-                _snackbarEvents.tryEmit("Draft model assigned; reload model or send next message to apply.")
-            } else {
-                _snackbarEvents.tryEmit("${model.displayName} assigned as ${role.displayName}.")
-            }
+            _snackbarEvents.tryEmit("${model.displayName} assigned as ${role.displayName}.")
         }
     }
 
@@ -627,7 +612,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                     turnWindow = tuning.lorebookAutoIntervalN.coerceAtLeast(2),
                     keepChatModelUnloadedAfter = true,
                 )
-            } else if (tuning.unloadOnBackground) {
+            } else {
                 coordinator.unloadActiveModel()
             }
         }

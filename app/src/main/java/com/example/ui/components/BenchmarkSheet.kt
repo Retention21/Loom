@@ -43,7 +43,6 @@ import kotlin.math.roundToInt
 @Composable
 fun BenchmarkSheet(
     models: List<ImportedModelEntity>,
-    draftModel: ImportedModelEntity?,
     tuning: InferenceTuningConfig,
     progress: BenchmarkProgressState,
     results: List<BenchmarkResult>,
@@ -79,7 +78,6 @@ fun BenchmarkSheet(
     var batchSize by remember { mutableIntStateOf(tuning.batchSize) }
     var ubatchSize by remember { mutableIntStateOf(tuning.ubatchSize.coerceAtMost(tuning.batchSize)) }
     var flashAttention by remember { mutableStateOf(tuning.flashAttentionMode) }
-    var useSpeculativeDraft by remember { mutableStateOf(tuning.enableSpeculativeDecoding && draftModel != null) }
 
     LaunchedEffect(selectedModel?.id) {
         if (selectedModel != null) {
@@ -308,31 +306,6 @@ fun BenchmarkSheet(
                             )
                         }
                     }
-
-                    val canSpeculate = draftModel != null && draftModel.id != selectedModel.id
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            LoomText("Speculative Draft Decode", style = LoomTheme.typography.bodyMedium)
-                            LoomText(
-                                text = if (canSpeculate) {
-                                    "Pair with ${draftModel!!.displayName}"
-                                } else {
-                                    "Assign a GGUF Draft Model in Models tab to test"
-                                },
-                                style = LoomTheme.typography.labelSmall,
-                                color = LoomTheme.colors.onSurfaceVariant,
-                            )
-                        }
-                        LoomSwitch(
-                            checked = useSpeculativeDraft && canSpeculate,
-                            enabled = !progress.isRunning && canSpeculate,
-                            onCheckedChange = { useSpeculativeDraft = it },
-                        )
-                    }
                 } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -460,7 +433,6 @@ fun BenchmarkSheet(
                                     batchSize = batchSize,
                                     ubatchSize = ubatchSize,
                                     flashAttentionMode = flashAttention,
-                                    useSpeculativeDraft = useSpeculativeDraft && draftModel != null,
                                 )
                             )
                         },
@@ -585,7 +557,7 @@ private fun BenchmarkResultCard(
             }
 
             LoomText(
-                text = "turns=${result.turnCount} (~${result.averagePromptTokens} tok, ${result.totalPrefillTokens} prefill / ${result.totalTokensGenerated} gen) · nCtx=${result.contextLength} · batch=${result.batchSize} · ubatch=${result.ubatchSize} · Flash=${result.flashAttentionMode.label} · ${result.cpuThreads}T · halfKV=${result.halfKvCache} · spec=${result.speculativeUsed}",
+                text = "turns=${result.turnCount} (~${result.averagePromptTokens} tok, ${result.totalPrefillTokens} prefill / ${result.totalTokensGenerated} gen) · nCtx=${result.contextLength} · batch=${result.batchSize} · ubatch=${result.ubatchSize} · Flash=${result.flashAttentionMode.label} · ${result.cpuThreads}T · halfKV=${result.halfKvCache}",
                 style = LoomTheme.typography.labelSmall,
                 color = LoomTheme.colors.onSurfaceVariant,
             )

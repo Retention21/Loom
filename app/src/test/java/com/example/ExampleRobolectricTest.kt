@@ -34,7 +34,7 @@ class ExampleRobolectricTest {
   @Test
   fun `rich markdown and sweep reveal render cleanly on Compose Foundation`() {
     composeTestRule.setContent {
-      PocketLmTheme(dynamicColor = false) {
+      PocketLmTheme {
         Column {
           RichMarkdownContent(
             markdown = """

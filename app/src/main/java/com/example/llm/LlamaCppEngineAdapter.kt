@@ -66,13 +66,10 @@ class LlamaCppEngineAdapter(
     private val hintHelper = PerformanceHintHelper(appContext)
 
     private var activePfd: ParcelFileDescriptor? = null
-    private var activeDraftPfd: ParcelFileDescriptor? = null
     private var activeSession: LlamaSession? = null
     private var sessionSnapshot: SessionSnapshot? = null
     private var loadedContextLength: Int = 2048
     private var useKleidiaiRuntime: Boolean = false
-    private var activeDraftModelId: Long? = null
-    private var pendingDraftModel: ImportedModelEntity? = null
     private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
     private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
@@ -87,20 +84,10 @@ class LlamaCppEngineAdapter(
     override var loadedModelId: Long? = null
         private set
 
-    val isDraftModelActive: Boolean
-        get() = activeDraftModelId != null
-
     override val runtimeDetail: String
-        get() = buildString {
-            append(if (useKleidiaiRuntime) "KleidiAI" else "NEON")
-            if (activeDraftModelId != null) append(" +Draft")
-        }
+        get() = if (useKleidiaiRuntime) "KleidiAI" else "NEON"
 
     private var loadedModelDisplayName: String = ""
-
-    fun setDraftModelForLoad(draftModel: ImportedModelEntity?) {
-        pendingDraftModel = draftModel
-    }
 
     override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
         lastTurnBenchmark.getAndSet(null)
@@ -116,7 +103,6 @@ class LlamaCppEngineAdapter(
             )
         }
 
-        val requestedDraft = pendingDraftModel
         releaseInternal()
         lastTurnBenchmark.set(null)
         LoomKleidiaiBridge.clearError()
@@ -141,7 +127,7 @@ class LlamaCppEngineAdapter(
             category = TechnicalLogCategory.INFERENCE,
             tag = "llama.cpp",
             message = "Loading ${model.displayName} (nCtx=$nCtxSafe, batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label}, threads=$effectiveThreads, halfKv=${tuning.halfKvCache}, kleidiai=${tuning.enableKleidiai})",
-            details = "Format=${model.format.label}, Size=${TelemetryHelper.formatBytes(model.fileSizeBytes)}, Speculative=${tuning.enableSpeculativeDecoding && requestedDraft != null}",
+            details = "Format=${model.format.label}, Size=${TelemetryHelper.formatBytes(model.fileSizeBytes)}",
         )
 
         var resolvedPath = resolveGgufReadablePath(model)
@@ -224,18 +210,10 @@ class LlamaCppEngineAdapter(
                     loadedModelDisplayName = model.displayName
                     onModelInitialized(model.id, contextLength, attachLegacySession = false)
 
-                    val draftNotice = maybeLoadDraftModel(
-                        targetModel = model,
-                        draftModel = requestedDraft,
-                        tuning = tuning,
-                        nCtx = nCtxSafe,
-                        nThreads = effectiveThreads,
-                    )
-
                     val kernelNotice = if (LoomKleidiaiBridge.hasKleidiaiKernels()) {
-                        draftNotice ?: gpuFallbackNotice
+                        gpuFallbackNotice
                     } else {
-                        draftNotice ?: gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+                        gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
                     }
                     TechnicalLogManager.info(
                         category = TechnicalLogCategory.NATIVE,
@@ -298,117 +276,6 @@ class LlamaCppEngineAdapter(
             details = err,
         )
         EngineLoadResult.Failure(err)
-    }
-
-    private suspend fun maybeLoadDraftModel(
-        targetModel: ImportedModelEntity,
-        draftModel: ImportedModelEntity?,
-        tuning: InferenceTuningConfig,
-        nCtx: Int,
-        nThreads: Int,
-    ): String? {
-        if (!tuning.enableSpeculativeDecoding || draftModel == null) return null
-        if (draftModel.format != ModelFormat.GGUF) {
-            TechnicalLogManager.warn(
-                category = TechnicalLogCategory.INFERENCE,
-                tag = "Speculative",
-                message = "Draft model ${draftModel.displayName} is not GGUF; speculative decoding skipped.",
-            )
-            return "Speculative draft requires a GGUF model; running standard decode."
-        }
-        if (draftModel.id == targetModel.id) {
-            TechnicalLogManager.warn(
-                category = TechnicalLogCategory.INFERENCE,
-                tag = "Speculative",
-                message = "Draft model matches target model; skipping speculative dual-load.",
-            )
-            return null
-        }
-
-        val (totalRam, availRam) = ContextRamPredictor.queryDeviceTotalRamMb(appContext)
-        val combinedEstimate = ContextRamPredictor.predictWithDraftModel(
-            requestedContext = nCtx,
-            halfKvCache = tuning.halfKvCache,
-            targetModelSizeBytes = targetModel.fileSizeBytes,
-            draftModelSizeBytes = draftModel.fileSizeBytes,
-            totalDeviceRamMb = totalRam,
-            availableDeviceRamMb = availRam,
-        )
-        if (combinedEstimate.riskLevel == RamRiskLevel.HEAVY) {
-            TechnicalLogManager.info(
-                category = TechnicalLogCategory.INFERENCE,
-                tag = "Speculative",
-                message = "Proceeding with draft load under heavy RAM estimate (~${combinedEstimate.totalPredictedMb}MB est, ${availRam}MB OS free)",
-            )
-        }
-
-        var draftPath = resolveGgufReadablePath(draftModel, isDraft = true)
-            ?: return "Unable to access or verify GGUF header for Draft model ${draftModel.displayName}; running standard decode."
-
-        if (!LoomKleidiaiBridge.hasExtendedControls()) {
-            TechnicalLogManager.info(
-                category = TechnicalLogCategory.NATIVE,
-                tag = "Speculative",
-                message = "Native bridge lacks speculative symbols; draft ${draftModel.displayName} parked.",
-            )
-            return "Native library running standard decode (draft config saved)."
-        }
-
-        val draftCtx = nCtx.coerceAtMost(4096)
-        val draftThreads = nThreads.coerceAtMost(4)
-        var rc = LoomKleidiaiBridge.loadDraftModel(
-            modelPath = draftPath,
-            nCtx = draftCtx,
-            nThreads = draftThreads,
-            useMmap = tuning.useMmap,
-        )
-        if (rc != 0 && draftPath.startsWith("/proc/self/fd/")) {
-            TechnicalLogManager.warn(
-                category = TechnicalLogCategory.STORAGE,
-                tag = "Speculative",
-                message = "Draft FD mmap failed (rc=$rc); staging ${draftModel.displayName} to private storage",
-            )
-            runCatching { activeDraftPfd?.close() }
-            activeDraftPfd = null
-            val stagedDraft = stageUriToLocalFile(draftModel)
-            if (stagedDraft != null) {
-                draftPath = stagedDraft
-                rc = LoomKleidiaiBridge.loadDraftModel(
-                    modelPath = draftPath,
-                    nCtx = draftCtx,
-                    nThreads = draftThreads,
-                    useMmap = tuning.useMmap,
-                )
-            }
-        }
-        if (rc != 0 && tuning.useMmap) {
-            rc = LoomKleidiaiBridge.loadDraftModel(
-                modelPath = draftPath,
-                nCtx = draftCtx,
-                nThreads = draftThreads,
-                useMmap = false,
-            )
-        }
-        return if (rc == 0) {
-            activeDraftModelId = draftModel.id
-            LoomKleidiaiBridge.setSpeculativeDraftTokens(tuning.speculativeDraftTokens)
-            TechnicalLogManager.info(
-                category = TechnicalLogCategory.NATIVE,
-                tag = "Speculative",
-                message = "Loaded GGUF draft model ${draftModel.displayName} (k=${tuning.speculativeDraftTokens} draft tokens)",
-                details = "Path: $draftPath\n${combinedEstimate.justification}",
-            )
-            null
-        } else {
-            runCatching { activeDraftPfd?.close() }
-            activeDraftPfd = null
-            TechnicalLogManager.warn(
-                category = TechnicalLogCategory.NATIVE,
-                tag = "Speculative",
-                message = "Draft model failed to load (rc=$rc); falling back to single-model decode",
-            )
-            "Draft load failed (rc=$rc); running standard target decode."
-        }
     }
 
     private fun attemptNativeLoad(
@@ -499,7 +366,6 @@ class LlamaCppEngineAdapter(
 
     private suspend fun resolveGgufReadablePath(
         model: ImportedModelEntity,
-        isDraft: Boolean = false,
     ): String? {
         val existingLocalPath = model.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
         if (existingLocalPath != null) {
@@ -507,7 +373,7 @@ class LlamaCppEngineAdapter(
             TechnicalLogManager.info(
                 category = TechnicalLogCategory.STORAGE,
                 tag = "Storage",
-                message = "Resolved existing local ${if (isDraft) "draft " else ""}GGUF path (verified=$verified): $existingLocalPath",
+                message = "Resolved existing local GGUF path (verified=$verified): $existingLocalPath",
             )
             return if (verified) existingLocalPath else null
         }
@@ -527,17 +393,12 @@ class LlamaCppEngineAdapter(
         if (pfd != null) {
             val fdPath = "/proc/self/fd/${pfd.fd}"
             if (File(fdPath).canRead()) {
-                if (isDraft) {
-                    runCatching { activeDraftPfd?.close() }
-                    activeDraftPfd = pfd
-                } else {
-                    runCatching { activePfd?.close() }
-                    activePfd = pfd
-                }
+                runCatching { activePfd?.close() }
+                activePfd = pfd
                 TechnicalLogManager.info(
                     category = TechnicalLogCategory.STORAGE,
                     tag = "MMAP",
-                    message = "Opened zero-copy ${if (isDraft) "draft " else ""}SAF descriptor: $fdPath (FD ${pfd.fd})",
+                    message = "Opened zero-copy SAF descriptor: $fdPath (FD ${pfd.fd})",
                 )
                 return fdPath
             }
@@ -721,9 +582,7 @@ class LlamaCppEngineAdapter(
                         }
                     }
 
-                    if (activeDraftModelId != null) {
-                        LoomKleidiaiBridge.setSpeculativeDraftTokens(tuning.speculativeDraftTokens)
-                    }
+
                     LoomKleidiaiBridge.nativeGenerateStream(
                         prompt = sentPrompt,
                         resetKv = !usedIncrementalContinuation,
@@ -1099,10 +958,6 @@ class LlamaCppEngineAdapter(
             }
         }
         useKleidiaiRuntime = false
-        activeDraftModelId = null
-        pendingDraftModel = null
-        runCatching { activeDraftPfd?.close() }
-        activeDraftPfd = null
         runCatching { activePfd?.close() }
         activePfd = null
         isModelLoaded.set(false)

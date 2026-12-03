@@ -73,7 +73,6 @@ data class ActiveModelState(
     val loadedBatchSize: Int? = null,
     val loadedUbatchSize: Int? = null,
     val loadedFlashAttention: FlashAttentionMode? = null,
-    val loadedDraftActive: Boolean = false,
     val isLoading: Boolean = false,
     val loadingStatus: String? = null,
 )
@@ -136,8 +135,7 @@ class InferenceCoordinator(
     }
 
     /**
-     * Enforces single-model residency by default, unloading any resident model first, and
-     * optionally attaches an opt-in GGUF Draft Model only when Speculative Decoding is enabled.
+     * Enforces single-model residency by default, unloading any resident model first.
      */
     suspend fun loadModel(
         model: ImportedModelEntity,
@@ -151,8 +149,6 @@ class InferenceCoordinator(
         model: ImportedModelEntity,
         contextLength: Int,
         tuning: InferenceTuningConfig,
-        explicitDraftModel: ImportedModelEntity? = null,
-        hasExplicitDraftOverride: Boolean = false,
         isBenchmarkRun: Boolean = false,
     ): EngineLoadResult {
         val backendDisplay = if (model.preferredEngine == InferenceEngineType.LITERT_LM) {
@@ -171,7 +167,7 @@ class InferenceCoordinator(
             category = TechnicalLogCategory.INFERENCE,
             tag = "Coordinator",
             message = "Loading ${model.displayName} (${model.preferredEngine.displayName})",
-            details = "Backend=$backendDisplay, ContextLength=$contextLength, Speculative=${tuning.enableSpeculativeDecoding}, Benchmark=$isBenchmarkRun",
+            details = "Backend=$backendDisplay, ContextLength=$contextLength, Benchmark=$isBenchmarkRun",
         )
 
         activeAdapter?.release()
@@ -186,16 +182,6 @@ class InferenceCoordinator(
         }
 
         val effectiveCtx = tuning.effectiveContextLength(contextLength)
-        if (targetAdapter === llamaAdapter) {
-            val resolvedDraft = when {
-                hasExplicitDraftOverride -> explicitDraftModel
-                model.role == ModelRole.CHAT && tuning.enableSpeculativeDecoding ->
-                    repository.getActiveModelForRole(ModelRole.DRAFT)
-                else -> null
-            }
-            llamaAdapter.setDraftModelForLoad(resolvedDraft)
-        }
-
         val result = targetAdapter.loadModel(model, effectiveCtx, tuning)
         when (result) {
             is EngineLoadResult.Success -> {
@@ -217,7 +203,6 @@ class InferenceCoordinator(
                     loadedBatchSize = tuning.effectiveBatchSize(effectiveCtx),
                     loadedUbatchSize = tuning.effectiveUbatchSize(effectiveCtx),
                     loadedFlashAttention = tuning.flashAttentionMode,
-                    loadedDraftActive = (targetAdapter === llamaAdapter && llamaAdapter.isDraftModelActive),
                     isLoading = false,
                 )
                 refreshRamTelemetry(engineLabelOverride = label)
@@ -335,12 +320,6 @@ class InferenceCoordinator(
         val cleanBaselinePss = minOf(baselinePssMb, afterUnloadPss)
         peakPssMb = maxOf(cleanBaselinePss, afterUnloadPss)
 
-        val draftModel = if (config.useSpeculativeDraft && config.engineType == InferenceEngineType.LLAMA_CPP) {
-            repository.getActiveModelForRole(ModelRole.DRAFT)
-        } else {
-            null
-        }
-
         val enforcedBackend = if (config.engineType == InferenceEngineType.LITERT_LM) {
             HardwareBackend.GPU
         } else {
@@ -363,7 +342,6 @@ class InferenceCoordinator(
             ubatchSize = clampedUbatch,
             flashAttentionMode = config.flashAttentionMode,
             enablePrefixCaching = true,
-            enableSpeculativeDecoding = draftModel != null,
             enableThinkingMode = false,
             enableBufferedStreaming = false,
             temperature = 0.2f,
@@ -380,8 +358,6 @@ class InferenceCoordinator(
             model = benchModel,
             contextLength = config.contextLength,
             tuning = benchTuning,
-            explicitDraftModel = draftModel,
-            hasExplicitDraftOverride = true,
             isBenchmarkRun = true,
         )
         if (loadRes is EngineLoadResult.Failure) {
@@ -535,7 +511,6 @@ class InferenceCoordinator(
                 cpuThreads = config.cpuThreads,
                 halfKvCache = config.halfKvCache,
                 flashAttentionMode = config.flashAttentionMode,
-                speculativeUsed = (adapter === llamaAdapter && llamaAdapter.isDraftModelActive),
                 prefillTokensPerSecond = finalPrefillTps,
                 decodeTokensPerSecond = finalDecodeTps,
                 timeToFirstTokenMs = firstTurnTtftMs,
@@ -550,7 +525,7 @@ class InferenceCoordinator(
                 tag = "Benchmark",
                 message = "${result.modelName} ($safeTurns turns · ~${safeAvgPromptTokens} tok): decode=%.1f tok/s, prefill=%.1f tok/s, TTFT=%d ms, ΔRAM=+%d MB"
                     .format(Locale.ROOT, result.decodeTokensPerSecond, result.prefillTokensPerSecond, result.timeToFirstTokenMs, result.deltaRamMb),
-                details = "Engine=${result.engineLabel}, nCtx=${result.contextLength}, batch=${result.batchSize}, ubatch=${result.ubatchSize}, flash=${result.flashAttentionMode.label}, threads=${result.cpuThreads}, halfKV=${result.halfKvCache}, spec=${result.speculativeUsed}",
+                details = "Engine=${result.engineLabel}, nCtx=${result.contextLength}, batch=${result.batchSize}, ubatch=${result.ubatchSize}, flash=${result.flashAttentionMode.label}, threads=${result.cpuThreads}, halfKV=${result.halfKvCache}",
             )
 
             Result.success(result)

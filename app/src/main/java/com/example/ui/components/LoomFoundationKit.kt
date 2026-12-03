@@ -880,14 +880,11 @@ fun LoomModalBottomSheet(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.56f))
-                .pointerInput(dismissEnabled) {
-                    detectTapGestures {
-                        if (dismissEnabled) onDismissRequest()
-                    }
+                .pointerInput(Unit) {
+                    detectTapGestures { /* consume tap outside so it doesn't dismiss */ }
                 },
         ) {
             val sheetMaxHeight = maxHeight * 0.92f
-            val dismissThresholdPx = with(LocalDensity.current) { 96.dp.toPx() }
             LoomSurface(
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 color = LoomTheme.colors.surface,
@@ -905,34 +902,12 @@ fun LoomModalBottomSheet(
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
-                    // Drag handle
+                    // Drag handle (non-interactive for dragging, purely visual indicator)
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 10.dp)
-                            .pointerInput(dismissEnabled) {
-                                if (!dismissEnabled) return@pointerInput
-                                detectVerticalDragGestures(
-                                    onDragEnd = {
-                                        scope.launch {
-                                            if (offsetY.value > dismissThresholdPx) {
-                                                onDismissRequest()
-                                            } else {
-                                                offsetY.animateTo(0f, spring())
-                                            }
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch { offsetY.animateTo(0f, spring()) }
-                                    },
-                                    onVerticalDrag = { _, dragAmount ->
-                                        scope.launch {
-                                            offsetY.snapTo((offsetY.value + dragAmount).coerceAtLeast(0f))
-                                        }
-                                    },
-                                )
-                            },
+                            .padding(vertical = 10.dp),
                     ) {
                         Box(
                             modifier = Modifier

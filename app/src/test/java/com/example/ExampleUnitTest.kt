@@ -84,7 +84,6 @@ class ExampleUnitTest {
     fun tuningDefaults_setFiftyTurnLorebookAndPreserveFullContextUnderHalfKv() {
         val defaults = com.example.data.model.InferenceTuningConfig()
         assertEquals(50, defaults.lorebookAutoIntervalN)
-        assertTrue(defaults.adaptiveHighRefreshRate)
         assertTrue(defaults.showTelemetryStrip)
         assertFalse(defaults.halfKvCache)
         assertFalse(defaults.useFp16Activations)
@@ -530,16 +529,7 @@ class ExampleUnitTest {
             totalDeviceRamMb = 12_288L,
             availableDeviceRamMb = 6_144L,
         )
-        val dual = com.example.llm.ContextRamPredictor.predictWithDraftModel(
-            requestedContext = 2048,
-            halfKvCache = false,
-            targetModelSizeBytes = 1_500L * 1024L * 1024L,
-            draftModelSizeBytes = 250L * 1024L * 1024L,
-            totalDeviceRamMb = 12_288L,
-            availableDeviceRamMb = 6_144L,
-        )
-        assertTrue(dual.totalPredictedMb > single.totalPredictedMb)
-        assertTrue(dual.justification.contains("Draft model"))
+        assertTrue(single.totalPredictedMb > 0L)
     }
 
     @Test

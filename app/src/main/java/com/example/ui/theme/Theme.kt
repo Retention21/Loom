@@ -171,7 +171,6 @@ private fun buildPlatformDynamicScheme(context: Context, darkTheme: Boolean): Lo
 @Composable
 fun PocketLmTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
-    dynamicColor: Boolean = true,
     customSeedHex: String = "",
     content: @Composable () -> Unit,
 ) {
@@ -181,21 +180,12 @@ fun PocketLmTheme(
         ThemePreference.LIGHT -> false
     }
 
-    val customSeed = remember(dynamicColor, customSeedHex) {
-        if (!dynamicColor) {
-            CustomSeedColorPalette.parseHexColorOrNull(customSeedHex)
-        } else {
-            null
-        }
+    val customSeed = remember(customSeedHex) {
+        CustomSeedColorPalette.parseHexColorOrNull(customSeedHex)
     }
 
-    val context = LocalContext.current
-    val colorScheme = remember(darkTheme, dynamicColor, customSeed, context) {
+    val colorScheme = remember(darkTheme, customSeed) {
         when {
-            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                runCatching { buildPlatformDynamicScheme(context, darkTheme) }
-                    .getOrElse { if (darkTheme) DarkColorScheme else LightColorScheme }
-            }
             customSeed != null && darkTheme -> CustomSeedColorPalette.buildDarkScheme(customSeed)
             customSeed != null && !darkTheme -> CustomSeedColorPalette.buildLightScheme(customSeed)
             darkTheme -> DarkColorScheme

@@ -27,8 +27,6 @@ data class InferenceTuningConfig(
     val ubatchSize: Int = 512,
     val flashAttentionMode: FlashAttentionMode = FlashAttentionMode.AUTO,
     val enablePrefixCaching: Boolean = true,
-    val enableSpeculativeDecoding: Boolean = false,
-    val speculativeDraftTokens: Int = 4,
     // Granular sampling
     val temperature: Float = 0.7f,
     val topK: Int = 40,
@@ -49,11 +47,8 @@ data class InferenceTuningConfig(
     val lorebookTokenBudget: Int = 384,
     val lorebookRulesPrompt: String = DEFAULT_LOREBOOK_RULES,
     // Runtime & theme
-    val unloadOnBackground: Boolean = true,
     val showTelemetryStrip: Boolean = true,
-    val adaptiveHighRefreshRate: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
-    val dynamicColor: Boolean = true,
     val customThemeSeedHex: String = "",
 ) {
     val isStreamingPaceUnthrottled: Boolean
