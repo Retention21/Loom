@@ -25,7 +25,7 @@
 
 namespace {
 
-constexpr int BATCH_SIZE = 512;
+constexpr int DEFAULT_BATCH_SIZE = 512;
 constexpr int OVERFLOW_HEADROOM = 8;
 
 std::mutex g_mutex;
@@ -38,7 +38,16 @@ common_batch g_batch;
 common_chat_templates_ptr g_chat_templates;
 common_sampler * g_sampler = nullptr;
 
+llama_model * g_draft_model = nullptr;
+llama_context * g_draft_context = nullptr;
+common_batch g_draft_batch;
+int g_draft_n_ctx = 1024;
+llama_pos g_draft_cur_pos = 0;
+
 int g_n_ctx = 2048;
+int g_n_batch = DEFAULT_BATCH_SIZE;
+int g_n_ubatch = DEFAULT_BATCH_SIZE;
+int g_flash_attn_mode = 0;
 llama_pos g_cur_pos = 0;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<bool> g_backend_initialized{false};
@@ -92,7 +101,21 @@ bool is_valid_utf8(const char * str) {
     return true;
 }
 
+void release_draft_locked() {
+    g_draft_batch = common_batch();
+    if (g_draft_context) {
+        llama_free(g_draft_context);
+        g_draft_context = nullptr;
+    }
+    if (g_draft_model) {
+        llama_model_free(g_draft_model);
+        g_draft_model = nullptr;
+    }
+    g_draft_cur_pos = 0;
+}
+
 void release_locked() {
+    release_draft_locked();
     if (g_sampler) {
         common_sampler_free(g_sampler);
         g_sampler = nullptr;
@@ -120,11 +143,12 @@ void shift_context_sliding() {
 }
 
 int decode_tokens_in_batches(const llama_tokens & tokens, bool want_last_logit) {
-    for (int i = 0; i < static_cast<int>(tokens.size()); i += BATCH_SIZE) {
+    const int step_batch = std::max(32, g_n_batch);
+    for (int i = 0; i < static_cast<int>(tokens.size()); i += step_batch) {
         if (g_cancel_requested.load(std::memory_order_acquire)) {
             return -2;
         }
-        const int cur = std::min(static_cast<int>(tokens.size()) - i, BATCH_SIZE);
+        const int cur = std::min(static_cast<int>(tokens.size()) - i, step_batch);
         while (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
             shift_context_sliding();
             if (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
@@ -141,6 +165,88 @@ int decode_tokens_in_batches(const llama_tokens & tokens, bool want_last_logit) 
         }
         g_cur_pos += cur;
     }
+    return 0;
+}
+
+int load_model_internal(
+    const std::string & model_path,
+    int n_ctx,
+    int n_threads,
+    bool use_mmap,
+    bool half_kv_cache,
+    int n_batch,
+    int n_ubatch,
+    int flash_attn_mode
+) {
+    clear_last_error();
+    if (!g_backend_initialized.exchange(true)) {
+        llama_log_set(kleidiai_log_callback, nullptr);
+        ggml_backend_load_all();
+        llama_backend_init();
+    }
+    release_locked();
+
+    llama_model_params mparams = llama_model_default_params();
+    mparams.load_mode = use_mmap ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
+    mparams.use_extra_bufts = true;
+    mparams.n_gpu_layers = 0;
+
+    g_model = llama_model_load_from_file(model_path.c_str(), mparams);
+    if (!g_model) {
+        LOGE("llama_model_load_from_file failed for %s", model_path.c_str());
+        if (g_last_error.empty()) {
+            set_last_error("llama_model_load_from_file returned null for " + model_path);
+        }
+        return 2;
+    }
+
+    const int safe_ctx = std::max(256, n_ctx);
+    const int safe_threads = std::max(1, std::min(12, n_threads));
+    const int safe_batch = std::max(64, std::min(n_batch, safe_ctx));
+    const int safe_ubatch = std::max(32, std::min(n_ubatch, safe_batch));
+
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx = safe_ctx;
+    cparams.n_batch = safe_batch;
+    cparams.n_ubatch = safe_ubatch;
+    cparams.n_threads = safe_threads;
+    cparams.n_threads_batch = safe_threads;
+    cparams.flash_attn_type = (flash_attn_mode == 1)
+        ? LLAMA_FLASH_ATTN_TYPE_ENABLED
+        : (flash_attn_mode == 2 ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO);
+    if (half_kv_cache) {
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+    }
+
+    g_context = llama_init_from_model(g_model, cparams);
+    if (!g_context) {
+        LOGE("llama_init_from_model failed (n_ctx=%d, n_batch=%d, n_ubatch=%d)", safe_ctx, safe_batch, safe_ubatch);
+        if (g_last_error.empty()) {
+            set_last_error("llama_init_from_model returned null (reduce context length or disable Half KV Cache)");
+        }
+        release_locked();
+        return 3;
+    }
+
+    g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
+    g_n_batch = safe_batch;
+    g_n_ubatch = safe_ubatch;
+    g_flash_attn_mode = flash_attn_mode;
+    g_cur_pos = 0;
+    g_batch = common_batch(g_context);
+    try {
+        g_chat_templates = common_chat_templates_init(g_model, "");
+    } catch (const std::exception & e) {
+        LOGW("common_chat_templates_init fallback: %s", e.what());
+        g_chat_templates.reset();
+    } catch (...) {
+        g_chat_templates.reset();
+    }
+    g_cancel_requested.store(false, std::memory_order_release);
+
+    LOGI("Loaded model cleanly: n_ctx=%d n_batch=%d n_ubatch=%d flash_attn=%d threads=%d q8_kv=%d",
+         g_n_ctx, g_n_batch, g_n_ubatch, g_flash_attn_mode, safe_threads, half_kv_cache ? 1 : 0);
     return 0;
 }
 
@@ -210,6 +316,11 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeSupportsThinkingTemplate(JNIEnv *,
     return JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeHasExtendedControls(JNIEnv *, jobject) {
+    return JNI_TRUE;
+}
+
 JNIEXPORT jint JNICALL
 Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModel(
     JNIEnv * env,
@@ -222,14 +333,6 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModel(
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     try {
-        clear_last_error();
-        if (!g_backend_initialized.exchange(true)) {
-            llama_log_set(kleidiai_log_callback, nullptr);
-            ggml_backend_load_all();
-            llama_backend_init();
-        }
-        release_locked();
-
         const char * path = env->GetStringUTFChars(j_path, nullptr);
         if (!path) {
             set_last_error("Invalid null model path");
@@ -238,61 +341,16 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModel(
         std::string model_path(path);
         env->ReleaseStringUTFChars(j_path, path);
 
-        llama_model_params mparams = llama_model_default_params();
-        mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
-        mparams.use_extra_bufts = true;
-        mparams.n_gpu_layers = 0;
-
-        g_model = llama_model_load_from_file(model_path.c_str(), mparams);
-        if (!g_model) {
-            LOGE("llama_model_load_from_file failed for %s", model_path.c_str());
-            if (g_last_error.empty()) {
-                set_last_error("llama_model_load_from_file returned null for " + model_path);
-            }
-            return 2;
-        }
-
-        const int safe_ctx = std::max(256, static_cast<int>(n_ctx));
-        const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
-
-        llama_context_params cparams = llama_context_default_params();
-        cparams.n_ctx = safe_ctx;
-        cparams.n_batch = std::min(BATCH_SIZE, safe_ctx);
-        cparams.n_ubatch = std::min(BATCH_SIZE, safe_ctx);
-        cparams.n_threads = safe_threads;
-        cparams.n_threads_batch = safe_threads;
-        cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_AUTO;
-        if (half_kv_cache == JNI_TRUE) {
-            cparams.type_k = GGML_TYPE_Q8_0;
-            cparams.type_v = GGML_TYPE_Q8_0;
-        }
-
-        g_context = llama_init_from_model(g_model, cparams);
-        if (!g_context) {
-            LOGE("llama_init_from_model failed (n_ctx=%d)", safe_ctx);
-            if (g_last_error.empty()) {
-                set_last_error("llama_init_from_model returned null (reduce context length or disable Half KV Cache)");
-            }
-            release_locked();
-            return 3;
-        }
-
-        g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
-        g_cur_pos = 0;
-        g_batch = common_batch(g_context);
-        try {
-            g_chat_templates = common_chat_templates_init(g_model, "");
-        } catch (const std::exception & e) {
-            LOGW("common_chat_templates_init fallback: %s", e.what());
-            g_chat_templates.reset();
-        } catch (...) {
-            g_chat_templates.reset();
-        }
-        g_cancel_requested.store(false, std::memory_order_release);
-
-        LOGI("Loaded model cleanly: n_ctx=%d threads=%d q8_kv=%d",
-             g_n_ctx, safe_threads, half_kv_cache == JNI_TRUE ? 1 : 0);
-        return 0;
+        return load_model_internal(
+            model_path,
+            static_cast<int>(n_ctx),
+            static_cast<int>(n_threads),
+            use_mmap == JNI_TRUE,
+            half_kv_cache == JNI_TRUE,
+            DEFAULT_BATCH_SIZE,
+            DEFAULT_BATCH_SIZE,
+            0
+        );
     } catch (const std::exception & e) {
         set_last_error(e.what());
         LOGE("nativeLoadModel exception: %s", e.what());
@@ -303,6 +361,139 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModel(
         release_locked();
         return -2;
     }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModelEx(
+    JNIEnv * env,
+    jobject,
+    jstring j_path,
+    jint n_ctx,
+    jint n_threads,
+    jboolean use_mmap,
+    jboolean half_kv_cache,
+    jint n_batch,
+    jint n_ubatch,
+    jint flash_attn_mode
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        const char * path = env->GetStringUTFChars(j_path, nullptr);
+        if (!path) {
+            set_last_error("Invalid null model path");
+            return 1;
+        }
+        std::string model_path(path);
+        env->ReleaseStringUTFChars(j_path, path);
+
+        return load_model_internal(
+            model_path,
+            static_cast<int>(n_ctx),
+            static_cast<int>(n_threads),
+            use_mmap == JNI_TRUE,
+            half_kv_cache == JNI_TRUE,
+            static_cast<int>(n_batch),
+            static_cast<int>(n_ubatch),
+            static_cast<int>(flash_attn_mode)
+        );
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        LOGE("nativeLoadModelEx exception: %s", e.what());
+        release_locked();
+        return -2;
+    } catch (...) {
+        set_last_error("Unknown C++ exception during nativeLoadModelEx");
+        release_locked();
+        return -2;
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGetCurrentKvPos(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return static_cast<jint>(g_cur_pos);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeRewindKvToPrefix(JNIEnv *, jobject, jint prefix_pos) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context || prefix_pos < 0 || prefix_pos > g_cur_pos) {
+        return JNI_FALSE;
+    }
+    llama_memory_seq_rm(llama_get_memory(g_context), 0, prefix_pos, -1);
+    g_cur_pos = static_cast<llama_pos>(prefix_pos);
+    return JNI_TRUE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeLoadDraftModel(
+    JNIEnv * env,
+    jobject,
+    jstring j_path,
+    jint n_ctx,
+    jint n_threads,
+    jboolean use_mmap
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        release_draft_locked();
+        const char * path = env->GetStringUTFChars(j_path, nullptr);
+        if (!path) {
+            set_last_error("Invalid null draft model path");
+            return 1;
+        }
+        std::string draft_path(path);
+        env->ReleaseStringUTFChars(j_path, path);
+
+        llama_model_params mparams = llama_model_default_params();
+        mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
+        mparams.use_extra_bufts = true;
+        mparams.n_gpu_layers = 0;
+
+        g_draft_model = llama_model_load_from_file(draft_path.c_str(), mparams);
+        if (!g_draft_model) {
+            set_last_error("Failed to load GGUF draft model: " + draft_path);
+            return 2;
+        }
+
+        const int safe_ctx = std::max(256, std::min(static_cast<int>(n_ctx), 4096));
+        const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = safe_ctx;
+        cparams.n_batch = std::min(DEFAULT_BATCH_SIZE, safe_ctx);
+        cparams.n_ubatch = std::min(256, safe_ctx);
+        cparams.n_threads = safe_threads;
+        cparams.n_threads_batch = safe_threads;
+        cparams.type_k = GGML_TYPE_Q8_0;
+        cparams.type_v = GGML_TYPE_Q8_0;
+
+        g_draft_context = llama_init_from_model(g_draft_model, cparams);
+        if (!g_draft_context) {
+            release_draft_locked();
+            set_last_error("Failed to initialize draft model context");
+            return 3;
+        }
+        g_draft_n_ctx = safe_ctx;
+        g_draft_cur_pos = 0;
+        g_draft_batch = common_batch(g_draft_context);
+        LOGI("Loaded GGUF draft model: n_ctx=%d threads=%d", g_draft_n_ctx, safe_threads);
+        return 0;
+    } catch (...) {
+        release_draft_locked();
+        return -2;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeReleaseDraftModel(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    release_draft_locked();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeHasDraftLoaded(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return (g_draft_model != nullptr && g_draft_context != nullptr) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

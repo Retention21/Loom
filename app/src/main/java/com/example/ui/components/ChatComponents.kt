@@ -85,9 +85,9 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ChatMessageEntity
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
+import com.example.data.model.SweepAnimationMode
 import com.example.llm.ActiveModelState
 import com.example.llm.ThoughtParser
-import com.example.util.MarkdownAnnotator
 import com.example.ui.theme.MonoCodeStyle
 import kotlinx.coroutines.delay
 
@@ -234,6 +234,7 @@ fun TelemetryStrip(
     activeLoreMatches: Int,
     onUnloadClick: () -> Unit,
     onRefreshRam: () -> Unit,
+    onOpenBenchmark: () -> Unit = {},
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -286,29 +287,58 @@ fun TelemetryStrip(
                 }
             }
 
-            if (modelState.loadedModel != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 Surface(
-                    onClick = onUnloadClick,
+                    onClick = onOpenBenchmark,
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.testTag("quick_unload_button"),
+                    modifier = Modifier.testTag("telemetry_benchmark_button"),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Default.PowerSettingsNew,
-                            contentDescription = "Unload model from RAM",
+                            imageVector = Icons.Outlined.Speed,
+                            contentDescription = "Open Benchmarking Suite",
                             modifier = Modifier.size(13.dp),
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = MaterialTheme.colorScheme.primary,
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Unload",
+                            text = "Bench",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
+                            color = MaterialTheme.colorScheme.primary,
                         )
+                    }
+                }
+                if (modelState.loadedModel != null) {
+                    Surface(
+                        onClick = onUnloadClick,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.testTag("quick_unload_button"),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PowerSettingsNew,
+                                contentDescription = "Unload model from RAM",
+                                modifier = Modifier.size(13.dp),
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Unload",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                        }
                     }
                 }
             }
@@ -322,6 +352,10 @@ fun ChatMessageList(
     streamingContent: String,
     isGenerating: Boolean,
     enableThinkingMode: Boolean,
+    sweepMode: SweepAnimationMode = SweepAnimationMode.PERFORMANCE,
+    sweepDurationMs: Int = 240,
+    sweepGradientSoftness: Float = 0.45f,
+    sweepInactiveOpacity: Float = 0.0f,
     scrollToBottomNonce: Int = 0,
     onEditAndRegenerate: (Long, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -383,6 +417,10 @@ fun ChatMessageList(
                 engineLabel = msg.engineLabel,
                 enableThinkingMode = enableThinkingMode,
                 isGenerating = isGenerating,
+                sweepMode = sweepMode,
+                sweepDurationMs = sweepDurationMs,
+                sweepGradientSoftness = sweepGradientSoftness,
+                sweepInactiveOpacity = sweepInactiveOpacity,
                 onRequestEdit = if (msg.role == MessageRole.USER) {
                     { editingMessage = msg }
                 } else {
@@ -395,6 +433,10 @@ fun ChatMessageList(
                 StreamingAssistantRow(
                     streamingContent = streamingContent,
                     enableThinkingMode = enableThinkingMode,
+                    sweepMode = sweepMode,
+                    sweepDurationMs = sweepDurationMs,
+                    sweepGradientSoftness = sweepGradientSoftness,
+                    sweepInactiveOpacity = sweepInactiveOpacity,
                 )
             }
         }
@@ -416,6 +458,10 @@ fun ChatMessageList(
 private fun StreamingAssistantRow(
     streamingContent: String,
     enableThinkingMode: Boolean,
+    sweepMode: SweepAnimationMode,
+    sweepDurationMs: Int,
+    sweepGradientSoftness: Float,
+    sweepInactiveOpacity: Float,
 ) {
     MessageItemRow(
         role = MessageRole.ASSISTANT,
@@ -426,6 +472,10 @@ private fun StreamingAssistantRow(
         enableThinkingMode = enableThinkingMode,
         isGenerating = true,
         isStreamingRow = true,
+        sweepMode = sweepMode,
+        sweepDurationMs = sweepDurationMs,
+        sweepGradientSoftness = sweepGradientSoftness,
+        sweepInactiveOpacity = sweepInactiveOpacity,
         onRequestEdit = null,
     )
 }
@@ -441,6 +491,10 @@ private fun MessageItemRow(
     enableThinkingMode: Boolean,
     isGenerating: Boolean,
     isStreamingRow: Boolean = false,
+    sweepMode: SweepAnimationMode = SweepAnimationMode.PERFORMANCE,
+    sweepDurationMs: Int = 240,
+    sweepGradientSoftness: Float = 0.45f,
+    sweepInactiveOpacity: Float = 0.0f,
     onRequestEdit: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -535,6 +589,10 @@ private fun MessageItemRow(
                         content = content,
                         enableThinkingMode = enableThinkingMode,
                         isStreamingRow = isStreamingRow,
+                        sweepMode = sweepMode,
+                        sweepDurationMs = sweepDurationMs,
+                        sweepGradientSoftness = sweepGradientSoftness,
+                        sweepInactiveOpacity = sweepInactiveOpacity,
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -628,6 +686,10 @@ private fun FormattedAssistantContent(
     content: String,
     enableThinkingMode: Boolean,
     isStreamingRow: Boolean,
+    sweepMode: SweepAnimationMode,
+    sweepDurationMs: Int,
+    sweepGradientSoftness: Float,
+    sweepInactiveOpacity: Float,
 ) {
     val parsed = remember(content, enableThinkingMode) {
         ThoughtParser.parse(content)
@@ -694,49 +756,15 @@ private fun FormattedAssistantContent(
 
         val displayBody = parsed.visibleContent
         if (displayBody.isNotEmpty() || !showThoughtPill) {
-            val segments = displayBody.ifEmpty { "..." }.split("```")
             SelectionContainer {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    segments.forEachIndexed { index, segment ->
-                        if (index % 2 == 1) {
-                            val lines = segment.lines()
-                            val lang = lines.firstOrNull()?.trim().orEmpty()
-                            val code = if (lines.size > 1 && lang.length <= 16 && !lang.contains(' ')) {
-                                lines.drop(1).joinToString("\n")
-                            } else {
-                                segment
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp)) {
-                                    if (lang.isNotEmpty() && lang.length <= 16 && !lang.contains(' ')) {
-                                        Text(
-                                            text = lang,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                    }
-                                    Text(
-                                        text = code.trimEnd(),
-                                        style = MonoCodeStyle,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    )
-                                }
-                            }
-                        } else if (segment.isNotBlank()) {
-                            Text(
-                                text = MarkdownAnnotator.toAnnotatedString(segment.trim()),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
+                RichMarkdownContent(
+                    markdown = displayBody.ifEmpty { "..." },
+                    isStreamingRow = isStreamingRow,
+                    sweepMode = sweepMode,
+                    sweepDurationMs = sweepDurationMs,
+                    sweepGradientSoftness = sweepGradientSoftness,
+                    sweepInactiveOpacity = sweepInactiveOpacity,
+                )
             }
         }
     }

@@ -84,6 +84,100 @@ object LoomKleidiaiBridge {
         lastDiagnosticError = null
     }
 
+    @Volatile
+    private var extendedControlsSupported: Boolean? = null
+
+    fun hasExtendedControls(): Boolean {
+        if (!ensureLoaded()) return false
+        extendedControlsSupported?.let { return it }
+        val supported = runCatching { nativeHasExtendedControls() }.getOrElse { false }
+        extendedControlsSupported = supported
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.NATIVE,
+            tag = "KleidiAI",
+            message = "Extended JNI controls capability = $supported (n_batch/n_ubatch/FlashAttention/PrefixRewind)",
+        )
+        return supported
+    }
+
+    fun loadModelWithConfig(
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        useMmap: Boolean,
+        halfKvCache: Boolean,
+        batchSize: Int,
+        ubatchSize: Int,
+        flashAttnMode: Int,
+    ): Int {
+        if (!ensureLoaded()) return -1
+        return if (hasExtendedControls()) {
+            runCatching {
+                nativeLoadModelEx(
+                    modelPath = modelPath,
+                    nCtx = nCtx,
+                    nThreads = nThreads,
+                    useMmap = useMmap,
+                    halfKvCache = halfKvCache,
+                    nBatch = batchSize,
+                    nUbatch = ubatchSize,
+                    flashAttnMode = flashAttnMode,
+                )
+            }.getOrElse { err ->
+                recordError("nativeLoadModelEx failed: ${err.message}")
+                -1
+            }
+        } else {
+            TechnicalLogManager.info(
+                category = TechnicalLogCategory.NATIVE,
+                tag = "KleidiAI",
+                message = "Using standard prebuilt nativeLoadModel (batch=$batchSize, ubatch=$ubatchSize, flashAttn=$flashAttnMode tracked via Kotlin)",
+            )
+            nativeLoadModel(
+                modelPath = modelPath,
+                nCtx = nCtx,
+                nThreads = nThreads,
+                useMmap = useMmap,
+                halfKvCache = halfKvCache,
+            )
+        }
+    }
+
+    fun getCurrentKvPos(): Int {
+        if (!hasExtendedControls()) return -1
+        return runCatching { nativeGetCurrentKvPos() }.getOrDefault(-1)
+    }
+
+    fun rewindKvToPrefix(prefixTokenPos: Int): Boolean {
+        if (prefixTokenPos < 0 || !hasExtendedControls()) return false
+        return runCatching { nativeRewindKvToPrefix(prefixTokenPos) }.getOrDefault(false)
+    }
+
+    fun loadDraftModel(
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        useMmap: Boolean,
+    ): Int {
+        if (!hasExtendedControls()) return -3
+        return runCatching {
+            nativeLoadDraftModel(modelPath, nCtx, nThreads, useMmap)
+        }.getOrElse { err ->
+            recordError("nativeLoadDraftModel failed: ${err.message}")
+            -1
+        }
+    }
+
+    fun releaseDraftModel() {
+        if (!loaded || extendedControlsSupported != true) return
+        runCatching { nativeReleaseDraftModel() }
+    }
+
+    fun hasDraftModelLoaded(): Boolean {
+        if (!hasExtendedControls()) return false
+        return runCatching { nativeHasDraftLoaded() }.getOrDefault(false)
+    }
+
     fun isAvailable(): Boolean = ensureLoaded()
 
     fun hasKleidiaiKernels(): Boolean =
@@ -102,6 +196,8 @@ object LoomKleidiaiBridge {
 
     external fun nativeHasKleidiai(): Boolean
 
+    external fun nativeHasExtendedControls(): Boolean
+
     external fun nativeGetSystemInfo(): String
 
     external fun nativeGetLastError(): String
@@ -115,6 +211,32 @@ object LoomKleidiaiBridge {
         useMmap: Boolean,
         halfKvCache: Boolean,
     ): Int
+
+    external fun nativeLoadModelEx(
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        useMmap: Boolean,
+        halfKvCache: Boolean,
+        nBatch: Int,
+        nUbatch: Int,
+        flashAttnMode: Int,
+    ): Int
+
+    external fun nativeGetCurrentKvPos(): Int
+
+    external fun nativeRewindKvToPrefix(prefixPos: Int): Boolean
+
+    external fun nativeLoadDraftModel(
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        useMmap: Boolean,
+    ): Int
+
+    external fun nativeReleaseDraftModel()
+
+    external fun nativeHasDraftLoaded(): Boolean
 
     external fun nativeFormatChatPrompt(
         roles: Array<String>,

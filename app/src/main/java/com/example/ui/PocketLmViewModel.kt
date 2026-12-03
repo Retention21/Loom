@@ -11,6 +11,8 @@ import com.example.data.local.ImportedModelEntity
 import com.example.data.local.LorebookEntryEntity
 import com.example.data.local.PocketLmRepository
 import com.example.data.local.TuningPreferencesStore
+import com.example.data.model.BenchmarkResult
+import com.example.data.model.BenchmarkRunConfig
 import com.example.data.model.DEFAULT_LOREBOOK_RULES
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
@@ -20,6 +22,7 @@ import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 import com.example.llm.ActiveModelState
+import com.example.llm.BenchmarkProgressState
 import com.example.llm.ChatTurn
 import com.example.llm.EngineLoadResult
 import com.example.llm.InferenceCoordinator
@@ -98,6 +101,10 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
 
     val modelState: StateFlow<ActiveModelState> = coordinator.modelState
     val telemetry: StateFlow<InferenceTelemetry> = coordinator.telemetry
+    val benchmarkProgress: StateFlow<BenchmarkProgressState> = coordinator.benchmarkProgress
+
+    private val _benchmarkResults = MutableStateFlow<List<BenchmarkResult>>(emptyList())
+    val benchmarkResults: StateFlow<List<BenchmarkResult>> = _benchmarkResults.asStateFlow()
 
     val activeMessages: StateFlow<List<ChatMessageEntity>> = _uiState
         .flatMapLatest { state ->
@@ -146,7 +153,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startNewChat() {
-        if (_uiState.value.isGenerating) return
+        if (_uiState.value.isGenerating || benchmarkProgress.value.isRunning) return
         viewModelScope.launch {
             val id = repository.createConversation("New Chat")
             _uiState.update { it.copy(activeConversationId = id, streamingContent = "") }
@@ -154,7 +161,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectConversation(conversationId: Long) {
-        if (_uiState.value.isGenerating) return
+        if (_uiState.value.isGenerating || benchmarkProgress.value.isRunning) return
         _uiState.update { it.copy(activeConversationId = conversationId, streamingContent = "") }
     }
 
@@ -173,6 +180,10 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
             val inspected = ModelStorageHelper.inspectUri(context, uri)
             if (inspected == null) {
                 _snackbarEvents.tryEmit("Unsupported file. Please pick a .litertlm, .task, or .gguf model.")
+                return@launch
+            }
+            if (targetRole == ModelRole.DRAFT && inspected.format != ModelFormat.GGUF) {
+                _snackbarEvents.tryEmit("Draft Model slot only supports .gguf models.")
                 return@launch
             }
 
@@ -258,18 +269,29 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun assignModelRole(model: ImportedModelEntity, role: ModelRole) {
+        if (role == ModelRole.DRAFT && model.format != ModelFormat.GGUF) {
+            _snackbarEvents.tryEmit("Draft Model slot only supports .gguf models.")
+            return
+        }
         viewModelScope.launch {
-            if (modelState.value.loadedModel?.id == model.id && role == ModelRole.LOREBOOK) {
+            if (modelState.value.loadedModel?.id == model.id && role != ModelRole.CHAT) {
                 coordinator.unloadActiveModel()
             }
             repository.assignRoleAndActivate(model.id, role)
-            _snackbarEvents.tryEmit("${model.displayName} assigned as ${role.displayName}.")
+            if (role == ModelRole.DRAFT &&
+                tuningConfig.value.enableSpeculativeDecoding &&
+                modelState.value.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP
+            ) {
+                _snackbarEvents.tryEmit("Draft model assigned; reload model or send next message to apply.")
+            } else {
+                _snackbarEvents.tryEmit("${model.displayName} assigned as ${role.displayName}.")
+            }
         }
     }
 
     fun loadChatModel(model: ImportedModelEntity) {
-        if (_uiState.value.isGenerating) {
-            _snackbarEvents.tryEmit("Stop active generation before switching models.")
+        if (_uiState.value.isGenerating || benchmarkProgress.value.isRunning) {
+            _snackbarEvents.tryEmit("Stop active generation or benchmark before switching models.")
             return
         }
         viewModelScope.launch {
@@ -322,7 +344,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
 
     fun sendMessage(rawText: String) {
         val text = rawText.trim()
-        if (text.isEmpty() || _uiState.value.isGenerating) return
+        if (text.isEmpty() || _uiState.value.isGenerating || benchmarkProgress.value.isRunning) return
 
         if (text.equals("/lore update", ignoreCase = true) ||
             text.equals("update lorebook", ignoreCase = true) ||
@@ -372,7 +394,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
 
     fun editUserMessageAndRegenerate(messageId: Long, rawNewContent: String) {
         val newText = rawNewContent.trim()
-        if (newText.isEmpty() || _uiState.value.isGenerating) return
+        if (newText.isEmpty() || _uiState.value.isGenerating || benchmarkProgress.value.isRunning) return
         val convId = _uiState.value.activeConversationId ?: return
 
         _uiState.update { it.copy(scrollToBottomNonce = it.scrollToBottomNonce + 1) }
@@ -535,8 +557,8 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
             _snackbarEvents.tryEmit("Start a conversation before updating the Lorebook.")
             return
         }
-        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook) {
-            _snackbarEvents.tryEmit("Wait for active inference to finish.")
+        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook || benchmarkProgress.value.isRunning) {
+            _snackbarEvents.tryEmit("Wait for active inference or benchmark to finish.")
             return
         }
         viewModelScope.launch {
@@ -572,8 +594,33 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun startBenchmark(config: BenchmarkRunConfig) {
+        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook || benchmarkProgress.value.isRunning) {
+            _snackbarEvents.tryEmit("Wait for active inference to finish before starting benchmark.")
+            return
+        }
+        viewModelScope.launch {
+            val result = coordinator.runBenchmark(config, tuningConfig.value)
+            result.onSuccess { benchmarkResult ->
+                _benchmarkResults.update { listOf(benchmarkResult) + it }
+            }.onFailure { err ->
+                _snackbarEvents.tryEmit(err.message ?: "Benchmark did not complete.")
+            }
+        }
+    }
+
+    fun cancelBenchmark() {
+        viewModelScope.launch {
+            coordinator.cancelBenchmark()
+        }
+    }
+
+    fun clearBenchmarkHistory() {
+        _benchmarkResults.value = emptyList()
+    }
+
     fun onAppBackgroundedOrClosing() {
-        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook) return
+        if (_uiState.value.isGenerating || _uiState.value.isUpdatingLorebook || benchmarkProgress.value.isRunning) return
         val tuning = tuningConfig.value
         lifecycleFlushScope.launch {
             val dirtyConv = repository.getLatestDirtyConversation()
@@ -592,7 +639,10 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onTrimMemoryWarning() {
-        if (!_uiState.value.isGenerating && !_uiState.value.isUpdatingLorebook) {
+        if (!_uiState.value.isGenerating &&
+            !_uiState.value.isUpdatingLorebook &&
+            !benchmarkProgress.value.isRunning
+        ) {
             lifecycleFlushScope.launch {
                 coordinator.unloadActiveModel()
             }

@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +46,7 @@ fun AppDrawerContent(
     onOpenModels: () -> Unit,
     onOpenTuning: () -> Unit,
     onOpenLorebook: () -> Unit,
+    onOpenBenchmark: () -> Unit = {},
     onOpenTechnicalLogs: () -> Unit,
 ) {
     ModalDrawerSheet(
@@ -135,6 +137,13 @@ fun AppDrawerContent(
                 icon = { Icon(Icons.Default.Tune, contentDescription = null) },
                 selected = false,
                 onClick = onOpenTuning,
+            )
+            NavigationDrawerItem(
+                label = { Text("Benchmarking Suite") },
+                icon = { Icon(Icons.Outlined.Speed, contentDescription = null) },
+                selected = false,
+                onClick = onOpenBenchmark,
+                modifier = Modifier.testTag("drawer_benchmark_item"),
             )
             NavigationDrawerItem(
                 label = { Text("Technical Logs") },

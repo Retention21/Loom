@@ -553,7 +553,7 @@ class LiteRtLmEngineAdapter(
                         append(systemInstruction.trim())
                         append('\n')
                     }
-                    append("/no_think Answer directly with the final response only. Do not emit <think> tags, scratchpads, or internal step-by-step reasoning chains.")
+                    append("/no_think Answer directly with the final response only. Do not call functions/tools or emit <think>, <tool_call>, or <function> tags.")
                 }
             }
 
@@ -566,7 +566,8 @@ class LiteRtLmEngineAdapter(
                 enableThinkingMode = tuning.enableThinkingMode,
             )
 
-            val canReuseConversation = conversationId != null &&
+            val canReuseConversation = tuning.enablePrefixCaching &&
+                conversationId != null &&
                 conversation != null &&
                 activeConvKey == requestKey &&
                 history.size == activeConvTurnCount
@@ -575,7 +576,7 @@ class LiteRtLmEngineAdapter(
                 TechnicalLogManager.info(
                     category = TechnicalLogCategory.INFERENCE,
                     tag = "LiteRT-LM",
-                    message = "Reusing existing Conversation cache (turns=$activeConvTurnCount)",
+                    message = "Static prefix/Conversation cache hit (turns=$activeConvTurnCount)",
                     details = "Conversation: $conversationId, Backend: ${activeBackend.name}",
                 )
                 conversation!!
@@ -584,7 +585,7 @@ class LiteRtLmEngineAdapter(
                 TechnicalLogManager.info(
                     category = TechnicalLogCategory.INFERENCE,
                     tag = "LiteRT-LM",
-                    message = "Creating fresh Conversation (historyTurns=${history.takeLast(8).size}, thinking=${tuning.enableThinkingMode})",
+                    message = "Creating fresh Conversation (prefixCache=${tuning.enablePrefixCaching}, historyTurns=${history.takeLast(8).size}, thinking=${tuning.enableThinkingMode})",
                     details = "Conversation: $conversationId, Backend: ${activeBackend.name}",
                 )
                 val initialHistory = history.takeLast(8).map { turn ->
@@ -654,7 +655,7 @@ class LiteRtLmEngineAdapter(
                         }
                     }
                     val convConfig = ConversationConfig(
-                        systemInstruction = Contents.of(systemInstruction),
+                        systemInstruction = Contents.of(effectiveSystemInstruction),
                         initialMessages = initialHistory,
                         samplerConfig = SamplerConfig(
                             topK = tuning.topK,

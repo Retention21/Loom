@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -68,6 +69,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ImportedModelEntity
+import com.example.data.model.FlashAttentionMode
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
@@ -75,6 +77,7 @@ import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 import com.example.data.model.STREAM_PACE_MAX_VALUE
 import com.example.data.model.STREAM_PACE_MIN_TPS
+import com.example.data.model.SweepAnimationMode
 import com.example.llm.ActiveModelState
 import com.example.llm.ContextRamPredictor
 import com.example.llm.CpuTopologyHelper
@@ -116,6 +119,7 @@ fun ModelAndTuningSheet(
     onReloadActiveModel: () -> Unit,
     onClearShaderCache: () -> Unit,
     onRefreshShaderCache: () -> Unit,
+    onOpenBenchmark: () -> Unit = {},
     onOpenTechnicalLogs: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -153,11 +157,16 @@ fun ModelAndTuningSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            val activeDraftModel = models.firstOrNull { it.role == ModelRole.DRAFT && it.isActiveForRole }
+            val activeChatModel = modelState.loadedModel
+                ?: models.firstOrNull { it.role == ModelRole.CHAT && it.isActiveForRole }
             if (selectedTab == 0) {
                 ModelsTabContent(
                     models = models,
                     modelState = modelState,
-                    isKleidiaiEnabled = tuning.enableKleidiai,
+                    tuning = tuning,
+                    activeChatModelBytes = activeChatModel?.fileSizeBytes,
+                    activeDraftModel = activeDraftModel,
                     isImporting = isImporting,
                     importProgress = importProgress,
                     importFileName = importFileName,
@@ -172,12 +181,14 @@ fun ModelAndTuningSheet(
                 TuningTabContent(
                     tuning = tuning,
                     modelState = modelState,
-                    activeChatModelBytes = modelState.loadedModel?.fileSizeBytes
-                        ?: models.firstOrNull { it.role == ModelRole.CHAT && it.isActiveForRole }?.fileSizeBytes,
+                    activeChatModelBytes = activeChatModel?.fileSizeBytes,
+                    activeDraftModelBytes = activeDraftModel?.fileSizeBytes,
+                    activeDraftModelName = activeDraftModel?.displayName,
                     shaderCacheSizeBytes = shaderCacheSizeBytes,
                     onUpdateTuning = onUpdateTuning,
                     onReloadActiveModel = onReloadActiveModel,
                     onClearShaderCache = onClearShaderCache,
+                    onOpenBenchmark = onOpenBenchmark,
                     onOpenTechnicalLogs = onOpenTechnicalLogs,
                 )
             }
@@ -189,7 +200,9 @@ fun ModelAndTuningSheet(
 private fun ModelsTabContent(
     models: List<ImportedModelEntity>,
     modelState: ActiveModelState,
-    isKleidiaiEnabled: Boolean,
+    tuning: InferenceTuningConfig,
+    activeChatModelBytes: Long?,
+    activeDraftModel: ImportedModelEntity?,
     isImporting: Boolean,
     importProgress: Float,
     importFileName: String,
@@ -200,6 +213,10 @@ private fun ModelsTabContent(
     onUnloadModel: () -> Unit,
     onDeleteModel: (ImportedModelEntity) -> Unit,
 ) {
+    val context = LocalContext.current
+    val isKleidiaiEnabled = tuning.enableKleidiai
+    val (totalRamMb, availRamMb) = remember { ContextRamPredictor.queryDeviceTotalRamMb(context) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -207,19 +224,19 @@ private fun ModelsTabContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Button(
                 onClick = { onImportModel(ModelRole.CHAT) },
                 enabled = !isImporting,
                 modifier = Modifier
-                    .weight(1f)
+                    .weight(1.1f)
                     .testTag("import_chat_model_button"),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Chat Model")
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Chat", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             OutlinedButton(
                 onClick = { onImportModel(ModelRole.LOREBOOK) },
@@ -228,9 +245,64 @@ private fun ModelsTabContent(
                     .weight(1f)
                     .testTag("import_lore_model_button"),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Lore Model")
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Lore", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = { onImportModel(ModelRole.DRAFT) },
+                enabled = !isImporting,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("import_draft_model_button"),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Draft", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        if (activeDraftModel != null && tuning.enableSpeculativeDecoding) {
+            val combinedEst = remember(
+                tuning.chatContextLength,
+                tuning.halfKvCache,
+                activeChatModelBytes,
+                activeDraftModel.fileSizeBytes,
+                totalRamMb,
+                availRamMb,
+            ) {
+                ContextRamPredictor.predictWithDraftModel(
+                    requestedContext = tuning.chatContextLength,
+                    halfKvCache = tuning.halfKvCache,
+                    targetModelSizeBytes = activeChatModelBytes,
+                    draftModelSizeBytes = activeDraftModel.fileSizeBytes,
+                    totalDeviceRamMb = totalRamMb,
+                    availableDeviceRamMb = availRamMb,
+                )
+            }
+            val bannerColor = when (combinedEst.riskLevel) {
+                RamRiskLevel.LIGHT -> RamLightGreen
+                RamRiskLevel.MID -> RamMidOrange
+                RamRiskLevel.HEAVY -> RamHeavyRed
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = bannerColor.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text(
+                        text = "Speculative Dual-Residency: ${activeDraftModel.displayName} (~${combinedEst.totalPredictedMb} MB)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = bannerColor,
+                    )
+                    Text(
+                        text = combinedEst.justification,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
 
@@ -353,12 +425,24 @@ private fun ModelConfigCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
                 ModelRole.entries.forEach { role ->
+                    val roleEnabled = role != ModelRole.DRAFT || model.format == ModelFormat.GGUF
                     FilterChip(
                         selected = model.role == role && model.isActiveForRole,
+                        enabled = roleEnabled,
                         onClick = { onAssignRole(role) },
-                        label = { Text(role.displayName) },
+                        label = {
+                            Text(
+                                if (role == ModelRole.DRAFT) "Draft (GGUF)" else role.displayName
+                            )
+                        },
+                        modifier = Modifier.testTag("role_chip_${model.id}_${role.name.lowercase()}"),
                     )
                 }
             }
@@ -474,10 +558,13 @@ private fun TuningTabContent(
     tuning: InferenceTuningConfig,
     modelState: ActiveModelState,
     activeChatModelBytes: Long?,
+    activeDraftModelBytes: Long?,
+    activeDraftModelName: String?,
     shaderCacheSizeBytes: Long,
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
     onReloadActiveModel: () -> Unit,
     onClearShaderCache: () -> Unit,
+    onOpenBenchmark: () -> Unit,
     onOpenTechnicalLogs: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -793,6 +880,78 @@ private fun TuningTabContent(
             )
         }
 
+        SectionHeaderWithInfo(
+            title = "Word Reveal Sweep Animation",
+            infoTitle = "Word Reveal Sweep Modes",
+            infoBody = "Off renders text immediately. Performance runs a lightweight per-word alpha step exclusively on the newest trailing text block for maximum throughput. Quality applies a smooth left-to-right gradient opacity sweep across incoming words with customizable duration, gradient softness, and inactive opacity.",
+            onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
+        )
+
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            SweepAnimationMode.entries.forEachIndexed { index, mode ->
+                SegmentedButton(
+                    selected = tuning.sweepAnimationMode == mode,
+                    onClick = { onUpdateTuning { it.copy(sweepAnimationMode = mode) } },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = SweepAnimationMode.entries.size,
+                    ),
+                    modifier = Modifier.testTag("sweep_mode_${mode.name.lowercase()}"),
+                ) {
+                    Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+
+        Text(
+            text = when (tuning.sweepAnimationMode) {
+                SweepAnimationMode.OFF -> "Instant rendering with zero animation work."
+                SweepAnimationMode.PERFORMANCE -> "Fast word-fade on the trailing active block only; settled paragraphs are cached."
+                SweepAnimationMode.QUALITY -> "Smooth left-to-right horizontal gradient sweep per incoming word."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        if (tuning.sweepAnimationMode == SweepAnimationMode.QUALITY) {
+            LabeledSliderRow(
+                label = "Sweep Duration",
+                valueText = "${tuning.sweepDurationMs} ms",
+                value = tuning.sweepDurationMs.toFloat(),
+                onValueChange = { v ->
+                    val snapped = ((v / 20f).roundToInt() * 20).coerceIn(80, 800)
+                    onUpdateTuning { it.copy(sweepDurationMs = snapped) }
+                },
+                valueRange = 80f..800f,
+                onShowInfo = null,
+                sliderTag = "sweep_duration_slider",
+            )
+            LabeledSliderRow(
+                label = "Gradient Softness",
+                valueText = "${(tuning.sweepGradientSoftness * 100).roundToInt()}%",
+                value = tuning.sweepGradientSoftness,
+                onValueChange = { v ->
+                    onUpdateTuning { it.copy(sweepGradientSoftness = v.coerceIn(0.10f, 0.95f)) }
+                },
+                valueRange = 0.10f..0.95f,
+                onShowInfo = null,
+                sliderTag = "sweep_softness_slider",
+            )
+            LabeledSliderRow(
+                label = "Inactive Opacity",
+                valueText = "${(tuning.sweepInactiveOpacity * 100).roundToInt()}%",
+                value = tuning.sweepInactiveOpacity,
+                onValueChange = { v ->
+                    onUpdateTuning { it.copy(sweepInactiveOpacity = v.coerceIn(0f, 0.60f)) }
+                },
+                valueRange = 0f..0.60f,
+                onShowInfo = null,
+                sliderTag = "sweep_opacity_slider",
+            )
+        }
+
         HorizontalDivider()
 
         // Theme & Display
@@ -986,6 +1145,177 @@ private fun TuningTabContent(
                     )
                 }
 
+                // Batch & Micro-Batch (GGUF)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Prompt Batch Size (n_batch): ${tuning.batchSize}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        IconButton(
+                            onClick = {
+                                infoDialog = TuningInfoDialogData(
+                                    title = "Prompt Batch & Micro-Batch (n_batch / n_ubatch)",
+                                    body = "Controls logical and physical prompt-processing chunk size in llama.cpp. Larger n_batch improves prompt prefill tok/s at modest RAM scratchpad cost; n_ubatch (must be <= n_batch) tunes L2 cache residency.",
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "Batch size info",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        listOf(128, 256, 512, 1024).forEach { b ->
+                            FilterChip(
+                                selected = tuning.batchSize == b,
+                                onClick = {
+                                    onUpdateTuning {
+                                        it.copy(
+                                            batchSize = b,
+                                            ubatchSize = it.ubatchSize.coerceAtMost(b),
+                                        )
+                                    }
+                                },
+                                label = { Text("$b") },
+                                modifier = Modifier.testTag("batch_chip_$b"),
+                            )
+                        }
+                    }
+                    Text(
+                        text = "Physical Micro-Batch (n_ubatch): ${tuning.effectiveUbatchSize(tuning.chatContextLength)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        listOf(64, 128, 256, 512).forEach { ub ->
+                            val enabled = ub <= tuning.effectiveBatchSize(tuning.chatContextLength)
+                            FilterChip(
+                                selected = tuning.ubatchSize == ub,
+                                enabled = enabled,
+                                onClick = { onUpdateTuning { it.copy(ubatchSize = ub) } },
+                                label = { Text("$ub") },
+                                modifier = Modifier.testTag("ubatch_chip_$ub"),
+                            )
+                        }
+                    }
+                }
+
+                // FlashAttention (GGUF)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("FlashAttention (GGUF)", style = MaterialTheme.typography.bodyMedium)
+                        IconButton(
+                            onClick = {
+                                infoDialog = TuningInfoDialogData(
+                                    title = "FlashAttention",
+                                    body = "Replaces standard quadratic attention scratch buffers with tiled FlashAttention in llama.cpp, reducing long-context RAM spikes. Note: server-style multi-tenant Blocked PagedAttention is N/A for single-user mobile inference.",
+                                )
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = "FlashAttention info",
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        FlashAttentionMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = tuning.flashAttentionMode == mode,
+                                onClick = { onUpdateTuning { it.copy(flashAttentionMode = mode) } },
+                                shape = SegmentedButtonDefaults.itemShape(idx, FlashAttentionMode.entries.size),
+                                modifier = Modifier.testTag("flash_attn_${mode.name.lowercase()}"),
+                            ) {
+                                Text(mode.label)
+                            }
+                        }
+                    }
+                }
+
+                CompactSwitchRow(
+                    title = "Static Prefix & Prompt Caching",
+                    valueLabel = if (tuning.enablePrefixCaching) "Active" else "Reset",
+                    checked = tuning.enablePrefixCaching,
+                    onCheckedChange = { checked -> onUpdateTuning { it.copy(enablePrefixCaching = checked) } },
+                    onShowInfo = {
+                        infoDialog = TuningInfoDialogData(
+                            title = "Static Prefix & Prompt Caching",
+                            body = "Preserves evaluated KV-cache prefixes for invariant system prompts and unchanged conversation turns across messages so follow-up TTFT drops sharply.",
+                        )
+                    },
+                    modifier = Modifier.testTag("prefix_caching_switch"),
+                )
+
+                CompactSwitchRow(
+                    title = "Speculative Decoding (GGUF)",
+                    valueLabel = if (tuning.enableSpeculativeDecoding) "On (k=${tuning.speculativeDraftTokens})" else "Off",
+                    checked = tuning.enableSpeculativeDecoding,
+                    onCheckedChange = { checked -> onUpdateTuning { it.copy(enableSpeculativeDecoding = checked) } },
+                    onShowInfo = {
+                        infoDialog = TuningInfoDialogData(
+                            title = "Speculative Decoding (GGUF)",
+                            body = "Pairs your main GGUF Chat Model with an opt-in small GGUF Draft Model assigned in the Models tab. Holds both models in RAM simultaneously; auto-loads on next message or reload.",
+                        )
+                    },
+                    modifier = Modifier.testTag("speculative_decoding_switch"),
+                )
+
+                if (tuning.enableSpeculativeDecoding) {
+                    LabeledSliderRow(
+                        label = "Draft Tokens (k)",
+                        valueText = "${tuning.speculativeDraftTokens}",
+                        value = tuning.speculativeDraftTokens.toFloat(),
+                        onValueChange = { v ->
+                            onUpdateTuning { it.copy(speculativeDraftTokens = v.roundToInt().coerceIn(2, 8)) }
+                        },
+                        valueRange = 2f..8f,
+                        onShowInfo = null,
+                        sliderTag = "speculative_draft_tokens_slider",
+                    )
+                    if (activeDraftModelName != null && activeDraftModelBytes != null) {
+                        val dualEst = ContextRamPredictor.predictWithDraftModel(
+                            requestedContext = tuning.chatContextLength,
+                            halfKvCache = tuning.halfKvCache,
+                            targetModelSizeBytes = activeChatModelBytes,
+                            draftModelSizeBytes = activeDraftModelBytes,
+                            totalDeviceRamMb = totalRamMb,
+                            availableDeviceRamMb = availRamMb,
+                        )
+                        Text(
+                            text = "Draft: $activeDraftModelName · Combined Est: ~${dualEst.totalPredictedMb} MB (${dualEst.riskLevel.name})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            text = "Assign an opt-in GGUF model to the Draft slot in Models & Engine to activate.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                }
+
                 CompactSwitchRow(
                     title = "Force FP16 GPU Activations",
                     valueLabel = if (tuning.useFp16Activations) "FP16" else "Metadata",
@@ -1040,6 +1370,21 @@ private fun TuningTabContent(
                     ) {
                         Text("Clear")
                     }
+                }
+
+                FilledTonalButton(
+                    onClick = onOpenBenchmark,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_benchmark_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Speed,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Benchmarking Suite")
                 }
 
                 FilledTonalButton(

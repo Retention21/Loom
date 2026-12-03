@@ -468,16 +468,117 @@ class ExampleUnitTest {
         val parsed = com.example.llm.ThoughtParser.parse(rawWithToolCall)
         assertEquals("Here is the response. Enjoy!", parsed.visibleContent)
 
-        val rawWithDanglingTags = "Hello <function=bash> world"
-        val parsedDangling = com.example.llm.ThoughtParser.parse(rawWithDanglingTags)
+        val rawWithDanglingClose = "Hello </function> world"
+        val parsedDangling = com.example.llm.ThoughtParser.parse(rawWithDanglingClose)
         assertEquals("Hello  world", parsedDangling.visibleContent)
+
+        val rawWithUnclosedOpen = "Hello <function=bash> secret args"
+        assertEquals("Hello", com.example.llm.ThoughtParser.parse(rawWithUnclosedOpen).visibleContent)
+
+        val unclosedToolCall = "Done.<tool_call><function=search><parameter=q>hello world"
+        assertEquals("Done.", com.example.llm.ThoughtParser.parse(unclosedToolCall).visibleContent)
+    }
+
+    @Test
+    fun thoughtStreamFilter_stripsNestedToolCallsWhilePreservingMathInequalities() {
+        val filter = com.example.llm.ThoughtStreamFilter()
+        val chunks = listOf(
+            "Check: 2 < 5 ",
+            "is true.<to",
+            "ol_call>\n<func",
+            "tion=bash>\n<parameter=answer>secret</pa",
+            "rameter>\n</function>\n</tool_call>",
+            " Done.",
+        )
+        val visible = buildString {
+            chunks.forEach { append(filter.accept(it)) }
+            append(filter.flush())
+        }
+        assertEquals("Check: 2 < 5 is true. Done.", visible)
     }
 
     @Test
     fun markdownAnnotator_parsesBoldItalicAndCodeSpans() {
-        val annotated = com.example.util.MarkdownAnnotator.toAnnotatedString("This is **bold**, *italic*, and `code` text.")
-        assertTrue(annotated.text.contains("This is bold, italic, and code text."))
-        // Verify span styles were created
-        assertTrue(annotated.spanStyles.isNotEmpty())
+        val annotated = com.example.util.MarkdownAnnotator.toAnnotatedString(
+            "This is **bold**, *italic*, ***both***, ~~old~~, `code`, my_var_name, and [Loom](https://example.com)."
+        )
+        assertTrue(annotated.text.contains("This is bold, italic, both, old, code, my_var_name, and Loom."))
+        assertFalse(annotated.text.contains("**"))
+        assertFalse(annotated.text.contains("~~"))
+        assertTrue(annotated.spanStyles.size >= 5)
+    }
+
+    @Test
+    fun markdownBlockParser_parsesHeadingsListsQuotesRulesAndCodeFences() {
+        val md = """
+            # Main Title
+            ## Subhead
+            ---
+            - First bullet
+            * Second bullet
+            1. Step one
+            2. Step two
+            > Wise note
+            > second line
+            ```kotlin
+            val x = 42
+            ```
+            Tail paragraph.
+        """.trimIndent()
+        val blocks = com.example.util.MarkdownBlockParser.parseBlocks(md)
+        assertTrue(blocks[0] is com.example.util.MarkdownBlock.Heading)
+        assertEquals(1, (blocks[0] as com.example.util.MarkdownBlock.Heading).level)
+        assertTrue(blocks[1] is com.example.util.MarkdownBlock.Heading)
+        assertEquals(2, (blocks[1] as com.example.util.MarkdownBlock.Heading).level)
+        assertTrue(blocks[2] is com.example.util.MarkdownBlock.HorizontalRule)
+        assertTrue(blocks[3] is com.example.util.MarkdownBlock.BulletList)
+        assertEquals(2, (blocks[3] as com.example.util.MarkdownBlock.BulletList).items.size)
+        assertTrue(blocks[4] is com.example.util.MarkdownBlock.NumberedList)
+        assertEquals("1.", (blocks[4] as com.example.util.MarkdownBlock.NumberedList).items[0].first)
+        assertTrue(blocks[5] is com.example.util.MarkdownBlock.Blockquote)
+        assertTrue(blocks[6] is com.example.util.MarkdownBlock.CodeFence)
+        assertEquals("kotlin", (blocks[6] as com.example.util.MarkdownBlock.CodeFence).language)
+        assertTrue((blocks[6] as com.example.util.MarkdownBlock.CodeFence).isClosed)
+        assertTrue(blocks[7] is com.example.util.MarkdownBlock.Paragraph)
+    }
+
+    @Test
+    fun tuningAndBenchmarkConfigs_clampBatchAndUbatchAndPredictDraftRam() {
+        val cfg = com.example.data.model.InferenceTuningConfig(
+            chatContextLength = 1024,
+            batchSize = 2048,
+            ubatchSize = 1024,
+        )
+        assertEquals(1024, cfg.effectiveBatchSize(1024))
+        assertEquals(1024, cfg.effectiveUbatchSize(1024))
+
+        val bench = com.example.data.model.BenchmarkRunConfig(
+            modelId = 1L,
+            engineType = com.example.data.model.InferenceEngineType.LLAMA_CPP,
+            backend = com.example.data.model.HardwareBackend.CPU,
+            contextLength = 2048,
+            batchSize = 256,
+            ubatchSize = 512,
+        )
+        assertEquals(256, bench.clampedBatchSize())
+        assertEquals(256, bench.clampedUbatchSize())
+
+        val single = com.example.llm.ContextRamPredictor.predict(
+            requestedContext = 2048,
+            halfKvCache = false,
+            activeModelSizeBytes = 1_500L * 1024L * 1024L,
+            totalDeviceRamMb = 12_288L,
+            availableDeviceRamMb = 6_144L,
+        )
+        val dual = com.example.llm.ContextRamPredictor.predictWithDraftModel(
+            requestedContext = 2048,
+            halfKvCache = false,
+            targetModelSizeBytes = 1_500L * 1024L * 1024L,
+            draftModelSizeBytes = 250L * 1024L * 1024L,
+            totalDeviceRamMb = 12_288L,
+            availableDeviceRamMb = 6_144L,
+        )
+        assertTrue(dual.totalPredictedMb > single.totalPredictedMb)
+        assertTrue(dual.justification.contains("Draft model"))
     }
 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ModelRole
 import com.example.ui.components.AppDrawerContent
+import com.example.ui.components.BenchmarkSheet
 import com.example.ui.components.ChatMessageList
 import com.example.ui.components.ChatTopBar
 import com.example.ui.components.ComposerBar
@@ -54,6 +55,8 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     val tuning by viewModel.tuningConfig.collectAsStateWithLifecycle()
     val modelState by viewModel.modelState.collectAsStateWithLifecycle()
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
+    val benchmarkProgress by viewModel.benchmarkProgress.collectAsStateWithLifecycle()
+    val benchmarkResults by viewModel.benchmarkResults.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
@@ -63,6 +66,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
     var modelSheetTab by rememberSaveable { mutableIntStateOf(0) }
     var showLorebookSheet by rememberSaveable { mutableStateOf(false) }
+    var showBenchmarkSheet by rememberSaveable { mutableStateOf(false) }
     var showTechnicalLogsSheet by rememberSaveable { mutableStateOf(false) }
     var pendingImportRole by remember { mutableStateOf(ModelRole.CHAT) }
 
@@ -80,9 +84,12 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
         }
     }
 
-    BackHandler(enabled = drawerState.isOpen || showModelSheet || showLorebookSheet || showTechnicalLogsSheet) {
+    BackHandler(
+        enabled = drawerState.isOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet,
+    ) {
         when {
             showTechnicalLogsSheet -> showTechnicalLogsSheet = false
+            showBenchmarkSheet -> if (!benchmarkProgress.isRunning) showBenchmarkSheet = false
             showModelSheet -> showModelSheet = false
             showLorebookSheet -> showLorebookSheet = false
             drawerState.isOpen -> scope.launch { drawerState.close() }
@@ -117,6 +124,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                 onOpenLorebook = {
                     scope.launch { drawerState.close() }
                     showLorebookSheet = true
+                },
+                onOpenBenchmark = {
+                    scope.launch { drawerState.close() }
+                    showBenchmarkSheet = true
                 },
                 onOpenTechnicalLogs = {
                     scope.launch { drawerState.close() }
@@ -176,6 +187,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         activeLoreMatches = uiState.activeLoreMatchCount,
                         onUnloadClick = { viewModel.unloadActiveModel() },
                         onRefreshRam = { viewModel.refreshRamNow() },
+                        onOpenBenchmark = { showBenchmarkSheet = true },
                     )
                 }
 
@@ -198,6 +210,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         streamingContent = uiState.streamingContent,
                         isGenerating = uiState.isGenerating,
                         enableThinkingMode = tuning.enableThinkingMode,
+                        sweepMode = tuning.sweepAnimationMode,
+                        sweepDurationMs = tuning.sweepDurationMs,
+                        sweepGradientSoftness = tuning.sweepGradientSoftness,
+                        sweepInactiveOpacity = tuning.sweepInactiveOpacity,
                         scrollToBottomNonce = uiState.scrollToBottomNonce,
                         onEditAndRegenerate = { msgId, updatedText ->
                             viewModel.editUserMessageAndRegenerate(msgId, updatedText)
@@ -235,6 +251,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             onReloadActiveModel = { viewModel.reloadActiveModelIfResident() },
             onClearShaderCache = { viewModel.clearShaderCache() },
             onRefreshShaderCache = { viewModel.refreshShaderCacheSize() },
+            onOpenBenchmark = {
+                showModelSheet = false
+                showBenchmarkSheet = true
+            },
             onOpenTechnicalLogs = { showTechnicalLogsSheet = true },
         )
     }
@@ -261,6 +281,24 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             onUpdateBudget = { budget ->
                 viewModel.updateTuning { it.copy(lorebookTokenBudget = budget) }
             },
+        )
+    }
+
+    if (showBenchmarkSheet) {
+        val activeDraftModel = models.firstOrNull {
+            it.role == ModelRole.DRAFT && it.isActiveForRole
+        }
+        BenchmarkSheet(
+            models = models,
+            draftModel = activeDraftModel,
+            tuning = tuning,
+            progress = benchmarkProgress,
+            results = benchmarkResults,
+            isBusyWithChat = uiState.isGenerating || uiState.isUpdatingLorebook,
+            onStartBenchmark = { config -> viewModel.startBenchmark(config) },
+            onCancelBenchmark = { viewModel.cancelBenchmark() },
+            onClearHistory = { viewModel.clearBenchmarkHistory() },
+            onDismiss = { showBenchmarkSheet = false },
         )
     }
 

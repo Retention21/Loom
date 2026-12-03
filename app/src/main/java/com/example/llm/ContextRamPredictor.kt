@@ -125,4 +125,42 @@ object ContextRamPredictor {
             justification = justification,
         )
     }
+
+    fun predictWithDraftModel(
+        requestedContext: Int,
+        halfKvCache: Boolean,
+        targetModelSizeBytes: Long?,
+        draftModelSizeBytes: Long?,
+        totalDeviceRamMb: Long,
+        availableDeviceRamMb: Long,
+    ): ContextRamEstimate {
+        val base = predict(
+            requestedContext = requestedContext,
+            halfKvCache = halfKvCache,
+            activeModelSizeBytes = targetModelSizeBytes,
+            totalDeviceRamMb = totalDeviceRamMb,
+            availableDeviceRamMb = availableDeviceRamMb,
+        )
+        if (draftModelSizeBytes == null || draftModelSizeBytes <= 0L) {
+            return base
+        }
+        val draftWeightMb = (draftModelSizeBytes / (1024.0 * 1024.0)).roundToLong().coerceAtLeast(64L)
+        val draftKvMb = ((requestedContext.coerceAtMost(2048) * 0.04).roundToLong()).coerceAtLeast(24L)
+        val combinedTotal = base.totalPredictedMb + draftWeightMb + draftKvMb
+        val totalRatio = combinedTotal.toDouble() / totalDeviceRamMb.coerceAtLeast(2048L).toDouble()
+        val availRatio = combinedTotal.toDouble() / availableDeviceRamMb.coerceAtLeast(512L).toDouble()
+        val risk = when {
+            totalRatio > 0.78 || availRatio > 0.95 -> RamRiskLevel.HEAVY
+            totalRatio > 0.56 || availRatio > 0.78 -> RamRiskLevel.MID
+            else -> RamRiskLevel.LIGHT
+        }
+        return base.copy(
+            modelResidentMb = base.modelResidentMb + draftWeightMb,
+            kvCacheMb = base.kvCacheMb + draftKvMb,
+            totalPredictedMb = combinedTotal,
+            riskLevel = risk,
+            justification = base.justification +
+                "\n• Draft model + Q8_0 KV overhead: +${draftWeightMb + draftKvMb} MB (Total ~$combinedTotal MB)",
+        )
+    }
 }

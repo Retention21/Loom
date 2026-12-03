@@ -26,16 +26,26 @@ data class InferenceTuningConfig(
     val enableKleidiai: Boolean = SocCapabilityDetector.detectedProfile.supportsKleidiaiByDefault,
     val halfKvCache: Boolean = false,
     val useFp16Activations: Boolean = false,
+    val batchSize: Int = 512,
+    val ubatchSize: Int = 512,
+    val flashAttentionMode: FlashAttentionMode = FlashAttentionMode.AUTO,
+    val enablePrefixCaching: Boolean = true,
+    val enableSpeculativeDecoding: Boolean = false,
+    val speculativeDraftTokens: Int = 4,
     // Granular sampling
     val temperature: Float = 0.7f,
     val topK: Int = 40,
     val topP: Float = 0.92f,
     val repetitionPenalty: Float = 1.1f,
     val maxGenerateTokens: Int = 512,
-    // Output & streaming behavior
+    // Output, streaming & word reveal sweep behavior
     val enableThinkingMode: Boolean = false,
     val enableBufferedStreaming: Boolean = false,
     val streamingPaceTokensPerSec: Float = 18f,
+    val sweepAnimationMode: SweepAnimationMode = SweepAnimationMode.PERFORMANCE,
+    val sweepDurationMs: Int = 240,
+    val sweepGradientSoftness: Float = 0.45f,
+    val sweepInactiveOpacity: Float = 0.0f,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
     // Lorebook
     val lorebookAutoIntervalN: Int = 50,
@@ -51,6 +61,12 @@ data class InferenceTuningConfig(
 ) {
     val isStreamingPaceUnthrottled: Boolean
         get() = !enableBufferedStreaming || streamingPaceTokensPerSec >= STREAM_PACE_MAX_VALUE
+
+    fun effectiveBatchSize(contextLength: Int): Int =
+        batchSize.coerceIn(64, contextLength.coerceAtLeast(128))
+
+    fun effectiveUbatchSize(contextLength: Int): Int =
+        ubatchSize.coerceIn(32, effectiveBatchSize(contextLength))
 
     fun effectiveContextLength(baseContextLength: Int): Int {
         return if (halfKvCache) {
