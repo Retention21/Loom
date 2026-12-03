@@ -11,23 +11,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -39,11 +29,14 @@ import com.example.ui.components.ChatMessageList
 import com.example.ui.components.ChatTopBar
 import com.example.ui.components.ComposerBar
 import com.example.ui.components.EmptyChatView
+import com.example.ui.components.LoomModalDrawer
+import com.example.ui.components.LoomScaffold
+import com.example.ui.components.LoomSnackbarHost
+import com.example.ui.components.LoomSnackbarHostState
 import com.example.ui.components.LorebookSheet
 import com.example.ui.components.ModelAndTuningSheet
 import com.example.ui.components.TechnicalLogsSheet
 import com.example.ui.components.TelemetryStrip
-import kotlinx.coroutines.launch
 
 @Composable
 fun ChatScreen(viewModel: PocketLmViewModel) {
@@ -58,9 +51,8 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     val benchmarkProgress by viewModel.benchmarkProgress.collectAsStateWithLifecycle()
     val benchmarkResults by viewModel.benchmarkResults.collectAsStateWithLifecycle()
 
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    var drawerOpen by rememberSaveable { mutableStateOf(false) }
+    val snackbarHostState = remember { LoomSnackbarHostState() }
 
     var inputText by rememberSaveable { mutableStateOf("") }
     var showModelSheet by rememberSaveable { mutableStateOf(false) }
@@ -85,67 +77,67 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     }
 
     BackHandler(
-        enabled = drawerState.isOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet,
+        enabled = drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet,
     ) {
         when {
             showTechnicalLogsSheet -> showTechnicalLogsSheet = false
             showBenchmarkSheet -> if (!benchmarkProgress.isRunning) showBenchmarkSheet = false
             showModelSheet -> showModelSheet = false
             showLorebookSheet -> showLorebookSheet = false
-            drawerState.isOpen -> scope.launch { drawerState.close() }
+            drawerOpen -> drawerOpen = false
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
+    LoomModalDrawer(
+        isOpen = drawerOpen,
+        onClose = { drawerOpen = false },
         drawerContent = {
             AppDrawerContent(
                 conversations = conversations,
                 activeConversationId = uiState.activeConversationId,
                 onNewChat = {
                     viewModel.startNewChat()
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                 },
                 onSelectConversation = { id ->
                     viewModel.selectConversation(id)
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                 },
                 onDeleteConversation = { id -> viewModel.deleteConversation(id) },
                 onOpenModels = {
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                     modelSheetTab = 0
                     showModelSheet = true
                 },
                 onOpenTuning = {
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                     modelSheetTab = 1
                     showModelSheet = true
                 },
                 onOpenLorebook = {
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                     showLorebookSheet = true
                 },
                 onOpenBenchmark = {
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                     showBenchmarkSheet = true
                 },
                 onOpenTechnicalLogs = {
-                    scope.launch { drawerState.close() }
+                    drawerOpen = false
                     showTechnicalLogsSheet = true
                 },
             )
         },
     ) {
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
+        LoomScaffold(
+            snackbarHost = { LoomSnackbarHost(snackbarHostState) },
             topBar = {
                 ChatTopBar(
                     modelState = modelState,
                     loreCount = loreEntries.size,
                     isUpdatingLore = uiState.isUpdatingLorebook,
                     showTelemetry = tuning.showTelemetryStrip,
-                    onOpenDrawer = { scope.launch { drawerState.open() } },
+                    onOpenDrawer = { drawerOpen = true },
                     onOpenModelSheet = {
                         modelSheetTab = 0
                         showModelSheet = true
@@ -170,12 +162,8 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                     onTriggerLoreUpdate = { viewModel.triggerManualLorebookUpdate() },
                 )
             },
-        ) { innerPadding ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
+        ) { bodyModifier ->
+            Column(modifier = bodyModifier.fillMaxSize()) {
                 AnimatedVisibility(
                     visible = tuning.showTelemetryStrip,
                     enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
@@ -210,9 +198,9 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         streamingContent = uiState.streamingContent,
                         isGenerating = uiState.isGenerating,
                         enableThinkingMode = tuning.enableThinkingMode,
-                        sweepMode = tuning.sweepAnimationMode,
+                        enableSweep = tuning.isSweepEffectivelyEnabled,
                         sweepDurationMs = tuning.sweepDurationMs,
-                        sweepGradientSoftness = tuning.sweepGradientSoftness,
+                        sweepBlurRadiusDp = tuning.sweepBlurRadiusDp,
                         sweepInactiveOpacity = tuning.sweepInactiveOpacity,
                         scrollToBottomNonce = uiState.scrollToBottomNonce,
                         onEditAndRegenerate = { msgId, updatedText ->

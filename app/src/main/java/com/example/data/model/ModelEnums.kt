@@ -46,12 +46,6 @@ enum class ModelRole {
         }
 }
 
-enum class SweepAnimationMode(val label: String) {
-    OFF("Off"),
-    PERFORMANCE("Performance"),
-    QUALITY("Quality"),
-}
-
 enum class FlashAttentionMode(val label: String) {
     AUTO("Auto"),
     ENABLED("On"),
@@ -75,9 +69,9 @@ data class InferenceTelemetry(
 
 data class BenchmarkRunConfig(
     val modelId: Long,
-    val durationSeconds: Int = 10,
-    val useFixedTokenCount: Boolean = false,
-    val targetTokens: Int = 128,
+    val turnCount: Int = 4,
+    val averagePromptTokens: Int = 256,
+    val maxTokensPerTurn: Int = 128,
     val engineType: InferenceEngineType,
     val backend: HardwareBackend,
     val enableKleidiai: Boolean = true,
@@ -100,6 +94,9 @@ data class BenchmarkResult(
     val modelName: String,
     val engineLabel: String,
     val durationMs: Long,
+    val turnCount: Int,
+    val averagePromptTokens: Int,
+    val totalPrefillTokens: Int,
     val contextLength: Int,
     val batchSize: Int,
     val ubatchSize: Int,

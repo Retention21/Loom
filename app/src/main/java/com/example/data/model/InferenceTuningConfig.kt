@@ -18,9 +18,6 @@ data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
     val lorebookContextLength: Int = 1024,
     val cpuThreads: Int = CpuTopologyHelper.detectedProfile.bigCoreCount,
-    // Always auto-enabled efficiency features (no redundant UI clutter)
-    val litertAutoCpuThreads: Boolean = true,
-    val enableYnnpack: Boolean = true,
     val useMmap: Boolean = true,
     // Advanced kernel & precision controls
     val enableKleidiai: Boolean = SocCapabilityDetector.detectedProfile.supportsKleidiaiByDefault,
@@ -38,13 +35,13 @@ data class InferenceTuningConfig(
     val topP: Float = 0.92f,
     val repetitionPenalty: Float = 1.1f,
     val maxGenerateTokens: Int = 512,
-    // Output, streaming & word reveal sweep behavior
+    // Output, streaming & GPU word reveal blur sweep
     val enableThinkingMode: Boolean = false,
     val enableBufferedStreaming: Boolean = false,
     val streamingPaceTokensPerSec: Float = 18f,
-    val sweepAnimationMode: SweepAnimationMode = SweepAnimationMode.PERFORMANCE,
-    val sweepDurationMs: Int = 240,
-    val sweepGradientSoftness: Float = 0.45f,
+    val enableSweepAnimation: Boolean = true,
+    val sweepDurationMs: Int = 220,
+    val sweepBlurRadiusDp: Float = 3.5f,
     val sweepInactiveOpacity: Float = 0.0f,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
     // Lorebook
@@ -62,17 +59,19 @@ data class InferenceTuningConfig(
     val isStreamingPaceUnthrottled: Boolean
         get() = !enableBufferedStreaming || streamingPaceTokensPerSec >= STREAM_PACE_MAX_VALUE
 
+    val isSweepEffectivelyEnabled: Boolean
+        get() = enableSweepAnimation && enableBufferedStreaming && !isStreamingPaceUnthrottled
+
     fun effectiveBatchSize(contextLength: Int): Int =
         batchSize.coerceIn(64, contextLength.coerceAtLeast(128))
 
     fun effectiveUbatchSize(contextLength: Int): Int =
         ubatchSize.coerceIn(32, effectiveBatchSize(contextLength))
 
-    fun effectiveContextLength(baseContextLength: Int): Int {
-        return if (halfKvCache) {
-            (baseContextLength / 2).coerceAtLeast(512)
-        } else {
-            baseContextLength
-        }
-    }
+    /**
+     * Preserves the full requested context window (Q8_0 KV quantization / LiteRT channel filtering
+     * cuts KV RAM per token natively without shrinking `n_ctx`).
+     */
+    fun effectiveContextLength(baseContextLength: Int): Int =
+        baseContextLength.coerceAtLeast(256)
 }

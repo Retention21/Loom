@@ -81,57 +81,25 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun tuningDefaults_setFiftyTurnLorebookAndEdgeGalleryDefaults() {
+    fun tuningDefaults_setFiftyTurnLorebookAndPreserveFullContextUnderHalfKv() {
         val defaults = com.example.data.model.InferenceTuningConfig()
         assertEquals(50, defaults.lorebookAutoIntervalN)
         assertTrue(defaults.adaptiveHighRefreshRate)
         assertTrue(defaults.showTelemetryStrip)
         assertFalse(defaults.halfKvCache)
         assertFalse(defaults.useFp16Activations)
-        assertTrue(defaults.enableYnnpack)
-        assertTrue(defaults.litertAutoCpuThreads)
+        assertFalse(defaults.isSweepEffectivelyEnabled)
+        assertTrue(defaults.copy(enableBufferedStreaming = true).isSweepEffectivelyEnabled)
+        assertFalse(
+            defaults.copy(
+                enableBufferedStreaming = true,
+                streamingPaceTokensPerSec = com.example.data.model.STREAM_PACE_MAX_VALUE,
+            ).isSweepEffectivelyEnabled
+        )
         assertEquals(2048, defaults.effectiveContextLength(2048))
         val halved = defaults.copy(halfKvCache = true)
-        assertEquals(1024, halved.effectiveContextLength(2048))
+        assertEquals(2048, halved.effectiveContextLength(2048))
         assertEquals(512, halved.effectiveContextLength(512))
-    }
-
-    @Test
-    fun oldMaliGpuDetection_matchesEdgeGalleryHeuristics() {
-        // Older Tensor / Mali / Exynos -> true
-        assertTrue(
-            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
-                hardware = "gs201",
-                board = "cheetah",
-                socModel = "Tensor G2 Mali-G710",
-                model = "Pixel 7 Pro",
-            )
-        )
-        assertTrue(
-            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
-                hardware = "exynos2200",
-                board = "s5e9925",
-                socModel = "Exynos 2200",
-                model = "SM-S908B",
-            )
-        )
-        // Pixel 9+ / Tensor G4+ / Snapdragon -> false
-        assertFalse(
-            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
-                hardware = "zumapro",
-                board = "komodo",
-                socModel = "Tensor G4 Mali-G715",
-                model = "Pixel 9 Pro",
-            )
-        )
-        assertFalse(
-            com.example.llm.LiteRtGpuEnvironment.isOldMaliGpu(
-                hardware = "qcom",
-                board = "pineapple",
-                socModel = "SM8650",
-                model = "Galaxy S24 Ultra",
-            )
-        )
     }
 
     @Test
@@ -184,14 +152,6 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun cpuUnimplementedDetector_matchesLiteRtCompiledModelFailure() {
-        val stack = "Failed to create engine: UNIMPLEMENTED: ERROR: [third_party/odml/litert_lm/runtime/executor/llm_litert_compiled_model_executor_factory.cc:286] - ERROR: [third_party/odml/litert_lm/runtime/executor/llm_litert_compiled_model_executor.cc:2702] -> ERROR: [./third_party/odml/litert/litert/cc/litert_compiled_model.h:2090]"
-        assertTrue(com.example.llm.LiteRtGpuEnvironment.isCpuUnimplementedError(stack))
-        assertFalse(com.example.llm.LiteRtGpuEnvironment.isCpuUnimplementedError("Out of memory"))
-        assertFalse(com.example.llm.LiteRtGpuEnvironment.isCpuUnimplementedError(null))
-    }
-
-    @Test
     fun llamaIncrementalDelta_extractsOnlySuffixWhenPrefixMatches() {
         val evaluated = "<|im_start|>system\nSys<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!"
         val nextFull = evaluated + "<|im_end|>\n<|im_start|>user\nNext<|im_end|>\n<|im_start|>assistant\n"
@@ -240,7 +200,7 @@ class ExampleUnitTest {
             availableDeviceRamMb = 4_096L,
         )
         assertTrue(halved.kvCacheMb < heavy16k.kvCacheMb)
-        assertEquals(8192, halved.effectiveKvTokens)
+        assertEquals(16384, halved.effectiveKvTokens)
         assertTrue(com.example.llm.ContextRamPredictor.SUPPORTED_CONTEXT_LENGTHS.contains(16384))
     }
 
@@ -580,5 +540,68 @@ class ExampleUnitTest {
         )
         assertTrue(dual.totalPredictedMb > single.totalPredictedMb)
         assertTrue(dual.justification.contains("Draft model"))
+    }
+
+    @Test
+    fun wordBufferAccumulator_holdsIncompleteTokenUntilWordBoundaryAndFlushesTail() {
+        val acc = com.example.llm.WordBufferAccumulator()
+        assertEquals(emptyList<String>(), acc.accept("Hel"))
+        assertTrue(acc.hasPending())
+        assertEquals(listOf("Hello "), acc.accept("lo "))
+        assertEquals(emptyList<String>(), acc.accept("world!"))
+        assertEquals(listOf("world!"), acc.flushRemaining())
+        assertFalse(acc.hasPending())
+    }
+
+    @Test
+    fun streamPacerHelper_adaptiveDelayStretchesWhenBufferLow() {
+        val base = 50L
+        val starved = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(base, queuedUnits = 1, upstreamClosed = false)
+        val healthy = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(base, queuedUnits = 4, upstreamClosed = false)
+        val draining = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(base, queuedUnits = 1, upstreamClosed = true)
+        assertTrue(starved > base)
+        assertEquals(base, healthy)
+        assertEquals(base, draining)
+    }
+
+    @Test
+    fun streamPacerHelper_waitsForCompleteWordWhenSweepBufferEnabled() = kotlinx.coroutines.test.runTest {
+        val upstream = kotlinx.coroutines.flow.flow {
+            emit("Str")
+            emit("eam ")
+            emit("smoothly")
+        }
+        val collected = mutableListOf<String>()
+        com.example.llm.StreamPacerHelper.pace(
+            upstream = upstream,
+            enabled = true,
+            paceTokensPerSec = 20f,
+            isUnthrottled = false,
+            requireWordBuffer = true,
+        ).collect { collected.add(it) }
+        assertEquals(listOf("Stream ", "smoothly"), collected)
+    }
+
+    @Test
+    fun benchmarkPromptBuilder_scalesSyntheticPromptWithTargetTokensAndPriorTurn() {
+        val shortPrompt = com.example.llm.BenchmarkPromptBuilder.buildSyntheticTurnPrompt(
+            turnIndex = 0,
+            targetTokens = 64,
+            previousAssistantReply = null,
+        )
+        val longPrompt = com.example.llm.BenchmarkPromptBuilder.buildSyntheticTurnPrompt(
+            turnIndex = 1,
+            targetTokens = 512,
+            previousAssistantReply = "Online softmax maintains running max statistics.",
+        )
+        assertTrue(longPrompt.length > shortPrompt.length * 3)
+        assertTrue(longPrompt.contains("Online softmax"))
+    }
+
+    @Test
+    fun telemetryHelper_parsesStatmVmRssCleanly() {
+        // 262144 resident pages * 4096 bytes = 1024 MB
+        assertEquals(1024L, com.example.llm.TelemetryHelper.parseStatmVmRssMb("500000 262144 10000 10 0 100 0", 4096L))
+        assertEquals(0L, com.example.llm.TelemetryHelper.parseStatmVmRssMb("invalid", 4096L))
     }
 }

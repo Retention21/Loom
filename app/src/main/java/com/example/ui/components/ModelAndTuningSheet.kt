@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,42 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,19 +41,19 @@ import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 import com.example.data.model.STREAM_PACE_MAX_VALUE
 import com.example.data.model.STREAM_PACE_MIN_TPS
-import com.example.data.model.SweepAnimationMode
 import com.example.llm.ActiveModelState
 import com.example.llm.ContextRamPredictor
 import com.example.llm.CpuTopologyHelper
-import com.example.llm.LiteRtGpuEnvironment
 import com.example.llm.LoomKleidiaiBridge
 import com.example.llm.RamRiskLevel
 import com.example.llm.SocCapabilityDetector
 import com.example.llm.TelemetryHelper
+import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.RamHeavyRed
 import com.example.ui.theme.RamLightGreen
 import com.example.ui.theme.RamMidOrange
 import com.example.ui.theme.ThemePreference
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private data class TuningInfoDialogData(
@@ -97,7 +61,6 @@ private data class TuningInfoDialogData(
     val body: String,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ModelAndTuningSheet(
     models: List<ImportedModelEntity>,
@@ -122,7 +85,6 @@ fun ModelAndTuningSheet(
     onOpenBenchmark: () -> Unit = {},
     onOpenTechnicalLogs: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(initialTab) }
 
     LaunchedEffect(selectedTab) {
@@ -131,29 +93,18 @@ fun ModelAndTuningSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
+    LoomModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
         ) {
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                listOf("Models & Engine", "Tuning").forEachIndexed { index, label ->
-                    SegmentedButton(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 2),
-                    ) {
-                        Text(label)
-                    }
-                }
-            }
+            LoomSegmentedRow(
+                items = listOf("Models & Engine", "Tuning"),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+            )
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -227,38 +178,39 @@ private fun ModelsTabContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Button(
+            LoomButton(
                 onClick = { onImportModel(ModelRole.CHAT) },
                 enabled = !isImporting,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 modifier = Modifier
                     .weight(1.1f)
                     .testTag("import_chat_model_button"),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                LoomIcon(LoomIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Chat", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                LoomText("Chat", style = LoomTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            OutlinedButton(
+            LoomOutlinedButton(
                 onClick = { onImportModel(ModelRole.LOREBOOK) },
                 enabled = !isImporting,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("import_lore_model_button"),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                LoomIcon(LoomIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = LoomTheme.colors.primary)
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Lore", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                LoomText("Lore", style = LoomTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            OutlinedButton(
+            LoomOutlinedButton(
                 onClick = { onImportModel(ModelRole.DRAFT) },
                 enabled = !isImporting,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("import_draft_model_button"),
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                LoomIcon(LoomIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = LoomTheme.colors.primary)
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Draft", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                LoomText("Draft", style = LoomTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -285,41 +237,41 @@ private fun ModelsTabContent(
                 RamRiskLevel.MID -> RamMidOrange
                 RamRiskLevel.HEAVY -> RamHeavyRed
             }
-            Surface(
+            LoomSurface(
                 shape = RoundedCornerShape(14.dp),
                 color = bannerColor.copy(alpha = 0.14f),
                 border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.4f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Text(
+                    LoomText(
                         text = "Speculative Dual-Residency: ${activeDraftModel.displayName} (~${combinedEst.totalPredictedMb} MB)",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = LoomTheme.typography.labelMedium,
                         color = bannerColor,
                     )
-                    Text(
+                    LoomText(
                         text = combinedEst.justification,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = LoomTheme.typography.bodySmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
                     )
                 }
             }
         }
 
         if (isImporting) {
-            Surface(
+            LoomSurface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = LoomTheme.colors.surfaceContainerHigh,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
+                    LoomText(
                         text = "Staging $importFileName (${(importProgress * 100).roundToInt()}%)",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = LoomTheme.typography.labelMedium,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    LinearProgressIndicator(
-                        progress = { importProgress },
+                    LoomLinearProgressIndicator(
+                        progress = importProgress,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -327,28 +279,28 @@ private fun ModelsTabContent(
         }
 
         if (models.isEmpty()) {
-            Surface(
+            LoomSurface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = LoomTheme.colors.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.padding(24.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Memory,
+                    LoomIcon(
+                        imageVector = LoomIcons.Memory,
                         contentDescription = null,
                         modifier = Modifier.size(32.dp),
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = LoomTheme.colors.primary,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("No models imported yet", style = MaterialTheme.typography.titleSmall)
+                    LoomText("No models imported yet", style = LoomTheme.typography.titleSmall)
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text(
+                    LoomText(
                         text = "Import a quantized .litertlm or .gguf file.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = LoomTheme.typography.bodySmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
                     )
                 }
             }
@@ -358,7 +310,6 @@ private fun ModelsTabContent(
                 ModelConfigCard(
                     model = model,
                     isLoaded = isCurrentlyLoaded,
-                    actualLoadedBackend = if (isCurrentlyLoaded) modelState.activeBackend else null,
                     isBusyLoading = modelState.isLoading,
                     isKleidiaiEnabled = isKleidiaiEnabled,
                     onConfigurePreLoad = { eng, backend ->
@@ -378,7 +329,6 @@ private fun ModelsTabContent(
 private fun ModelConfigCard(
     model: ImportedModelEntity,
     isLoaded: Boolean,
-    actualLoadedBackend: HardwareBackend?,
     isBusyLoading: Boolean,
     isKleidiaiEnabled: Boolean,
     onConfigurePreLoad: (InferenceEngineType, HardwareBackend) -> Unit,
@@ -387,12 +337,12 @@ private fun ModelConfigCard(
     onUnload: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
+    LoomSurface(
         shape = RoundedCornerShape(18.dp),
         color = if (isLoaded) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            LoomTheme.colors.primaryContainer.copy(alpha = 0.35f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            LoomTheme.colors.surfaceContainerLow
         },
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -402,23 +352,24 @@ private fun ModelConfigCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    LoomText(
                         text = model.displayName,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = LoomTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    LoomText(
                         text = "${model.format.label} · ${TelemetryHelper.formatBytes(model.fileSizeBytes)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
                     )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
+                LoomIconButton(onClick = onDelete) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Delete,
                         contentDescription = "Remove ${model.displayName}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = LoomTheme.colors.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
@@ -433,13 +384,14 @@ private fun ModelConfigCard(
             ) {
                 ModelRole.entries.forEach { role ->
                     val roleEnabled = role != ModelRole.DRAFT || model.format == ModelFormat.GGUF
-                    FilterChip(
+                    LoomFilterChip(
                         selected = model.role == role && model.isActiveForRole,
                         enabled = roleEnabled,
                         onClick = { onAssignRole(role) },
                         label = {
-                            Text(
-                                if (role == ModelRole.DRAFT) "Draft (GGUF)" else role.displayName
+                            LoomText(
+                                text = if (role == ModelRole.DRAFT) "Draft (GGUF)" else role.displayName,
+                                style = LoomTheme.typography.labelMedium,
                             )
                         },
                         modifier = Modifier.testTag("role_chip_${model.id}_${role.name.lowercase()}"),
@@ -448,68 +400,55 @@ private fun ModelConfigCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
+                LoomFilterChip(
                     selected = model.preferredEngine == InferenceEngineType.LITERT_LM,
                     enabled = model.format == ModelFormat.LITERT_LM,
                     onClick = {
-                        onConfigurePreLoad(InferenceEngineType.LITERT_LM, model.preferredBackend)
+                        onConfigurePreLoad(InferenceEngineType.LITERT_LM, HardwareBackend.GPU)
                     },
-                    label = { Text("LiteRT-LM") },
+                    label = { LoomText("LiteRT-LM", style = LoomTheme.typography.labelMedium) },
                 )
-                FilterChip(
+                LoomFilterChip(
                     selected = model.preferredEngine == InferenceEngineType.LLAMA_CPP,
                     enabled = model.format == ModelFormat.GGUF,
                     onClick = {
                         onConfigurePreLoad(InferenceEngineType.LLAMA_CPP, HardwareBackend.CPU)
                     },
-                    label = { Text(if (isKleidiaiEnabled) "llama.cpp (KleidiAI)" else "llama.cpp") },
+                    label = {
+                        LoomText(
+                            text = if (isKleidiaiEnabled) "llama.cpp (KleidiAI)" else "llama.cpp",
+                            style = LoomTheme.typography.labelMedium,
+                        )
+                    },
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = model.preferredBackend == HardwareBackend.GPU,
+                LoomFilterChip(
+                    selected = model.preferredEngine == InferenceEngineType.LITERT_LM || model.preferredBackend == HardwareBackend.GPU,
                     enabled = model.preferredEngine == InferenceEngineType.LITERT_LM,
                     onClick = {
-                        onConfigurePreLoad(model.preferredEngine, HardwareBackend.GPU)
+                        onConfigurePreLoad(InferenceEngineType.LITERT_LM, HardwareBackend.GPU)
                     },
                     leadingIcon = {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        LoomIcon(LoomIcons.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { Text("GPU (OpenCL)") },
+                    label = { LoomText("GPU (OpenCL)", style = LoomTheme.typography.labelMedium) },
                 )
-                FilterChip(
-                    selected = model.preferredBackend == HardwareBackend.CPU,
+                LoomFilterChip(
+                    selected = model.preferredEngine == InferenceEngineType.LLAMA_CPP && model.preferredBackend == HardwareBackend.CPU,
+                    enabled = model.preferredEngine == InferenceEngineType.LLAMA_CPP,
                     onClick = {
-                        onConfigurePreLoad(model.preferredEngine, HardwareBackend.CPU)
+                        onConfigurePreLoad(InferenceEngineType.LLAMA_CPP, HardwareBackend.CPU)
                     },
                     label = {
-                        val cpuLabel = if (model.preferredEngine == InferenceEngineType.LITERT_LM) {
-                            "CPU (YNNPACK)"
-                        } else if (isKleidiaiEnabled) {
-                            "CPU (KleidiAI)"
-                        } else {
-                            "CPU (NEON)"
+                        val cpuLabel = when {
+                            model.preferredEngine == InferenceEngineType.LITERT_LM -> "CPU (GGUF only)"
+                            isKleidiaiEnabled -> "CPU (KleidiAI)"
+                            else -> "CPU (NEON)"
                         }
-                        Text(cpuLabel)
+                        LoomText(cpuLabel, style = LoomTheme.typography.labelMedium)
                     },
-                )
-            }
-
-            if (actualLoadedBackend != null && actualLoadedBackend != model.preferredBackend) {
-                Text(
-                    text = "Active: ${actualLoadedBackend.displayName} (auto fallback)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else if (model.preferredEngine == InferenceEngineType.LITERT_LM &&
-                model.preferredBackend == HardwareBackend.GPU &&
-                LiteRtGpuEnvironment.isOldMaliGpu()
-            ) {
-                Text(
-                    text = "Legacy Mali/Exynos — CPU (YNNPACK) is often faster.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.secondary,
                 )
             }
 
@@ -520,31 +459,32 @@ private fun ModelConfigCard(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     if (isLoaded) {
-                        OutlinedButton(
+                        LoomOutlinedButton(
                             onClick = onUnload,
                             modifier = Modifier.testTag("unload_model_button"),
                         ) {
-                            Icon(
-                                Icons.Default.PowerSettingsNew,
+                            LoomIcon(
+                                imageVector = LoomIcons.PowerSettingsNew,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
+                                tint = LoomTheme.colors.primary,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Unload RAM")
+                            LoomText("Unload RAM", style = LoomTheme.typography.labelLarge)
                         }
                     } else {
-                        Button(
+                        LoomButton(
                             onClick = onLoad,
                             enabled = !isBusyLoading,
                             modifier = Modifier.testTag("load_model_button"),
                         ) {
-                            Icon(
-                                Icons.Default.PlayArrow,
+                            LoomIcon(
+                                imageVector = LoomIcons.PlayArrow,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Load Model")
+                            LoomText("Load Model", style = LoomTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -609,7 +549,6 @@ private fun TuningTabContent(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // Context & Memory
         SectionHeaderWithInfo(
             title = "Context & Memory",
             infoTitle = "Context Size & RAM Prediction",
@@ -623,11 +562,11 @@ private fun TuningTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
+                LoomText(
                     text = "Chat Context: ${tuning.chatContextLength} tokens",
-                    style = MaterialTheme.typography.labelLarge,
+                    style = LoomTheme.typography.labelLarge,
                 )
-                Surface(
+                LoomSurface(
                     shape = RoundedCornerShape(10.dp),
                     color = riskColor.copy(alpha = 0.16f),
                 ) {
@@ -642,9 +581,9 @@ private fun TuningTabContent(
                                 .background(riskColor)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(
+                        LoomText(
                             text = "~${selectedEstimate.totalPredictedMb} MB",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = LoomTheme.typography.labelSmall,
                             color = riskColor,
                         )
                     }
@@ -671,7 +610,7 @@ private fun TuningTabContent(
                         RamRiskLevel.HEAVY -> RamHeavyRed
                     }
                     val selected = tuning.chatContextLength == ctx
-                    FilterChip(
+                    LoomFilterChip(
                         selected = selected,
                         onClick = { onUpdateTuning { it.copy(chatContextLength = ctx) } },
                         leadingIcon = {
@@ -686,11 +625,14 @@ private fun TuningTabContent(
                             width = if (selected) 1.5.dp else 1.dp,
                             color = if (selected) chipRiskColor else chipRiskColor.copy(alpha = 0.45f),
                         ),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = chipRiskColor.copy(alpha = 0.16f),
-                            selectedLabelColor = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        label = { Text(if (ctx >= 1024 && ctx % 1024 == 0) "${ctx / 1024}K" else "$ctx") },
+                        selectedContainerColor = chipRiskColor.copy(alpha = 0.16f),
+                        selectedContentColor = LoomTheme.colors.onSurface,
+                        label = {
+                            LoomText(
+                                text = if (ctx >= 1024 && ctx % 1024 == 0) "${ctx / 1024}K" else "$ctx",
+                                style = LoomTheme.typography.labelMedium,
+                            )
+                        },
                         modifier = Modifier.testTag("ctx_chip_$ctx"),
                     )
                 }
@@ -699,13 +641,13 @@ private fun TuningTabContent(
 
         CompactSwitchRow(
             title = "Half KV Cache",
-            valueLabel = if (tuning.halfKvCache) "50% RAM" else "FP16",
+            valueLabel = if (tuning.halfKvCache) "Q8_0 (50%)" else "FP16",
             checked = tuning.halfKvCache,
             onCheckedChange = { checked -> onUpdateTuning { it.copy(halfKvCache = checked) } },
             onShowInfo = {
                 infoDialog = TuningInfoDialogData(
                     title = "Half KV Cache",
-                    body = "Halves allocated KV-cache footprint on next model load (uses Q8_0 quantized K/V cache on KleidiAI GGUF models, and 50% channel-filtered KV budget on LiteRT-LM).",
+                    body = "Halves KV-cache RAM per token while keeping your full chosen context window (uses Q8_0 quantized K/V cache on KleidiAI GGUF models, and 50% channel-filtered KV budget on LiteRT-LM).",
                 )
             },
             modifier = Modifier.testTag("half_kv_cache_switch"),
@@ -716,24 +658,23 @@ private fun TuningTabContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Text(
+            LoomText(
                 text = "Lorebook Context: ${tuning.effectiveContextLength(tuning.lorebookContextLength)}",
-                style = MaterialTheme.typography.bodyMedium,
+                style = LoomTheme.typography.bodyMedium,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(512, 1024, 2048).forEach { ctx ->
-                    FilterChip(
+                    LoomFilterChip(
                         selected = tuning.lorebookContextLength == ctx,
                         onClick = { onUpdateTuning { it.copy(lorebookContextLength = ctx) } },
-                        label = { Text("$ctx") },
+                        label = { LoomText("$ctx", style = LoomTheme.typography.labelMedium) },
                     )
                 }
             }
         }
 
-        HorizontalDivider()
+        LoomHorizontalDivider()
 
-        // Granular Sampling Controls
         SectionHeaderWithInfo(
             title = "Sampling Controls",
             infoTitle = "Sampling Parameters",
@@ -817,21 +758,20 @@ private fun TuningTabContent(
             sliderTag = "max_tokens_slider",
         )
 
-        OutlinedTextField(
+        LoomOutlinedTextField(
             value = systemPromptDraft,
             onValueChange = {
                 systemPromptDraft = it
                 onUpdateTuning { cfg -> cfg.copy(systemPrompt = it) }
             },
-            label = { Text("System Prompt") },
+            label = "System Prompt",
             minLines = 2,
             maxLines = 4,
             modifier = Modifier.fillMaxWidth(),
         )
 
-        HorizontalDivider()
+        LoomHorizontalDivider()
 
-        // Thinking Mode & Buffered Stream Pacer
         CompactSwitchRow(
             title = "Thinking Mode",
             valueLabel = if (tuning.enableThinkingMode) "On" else "Direct",
@@ -858,7 +798,7 @@ private fun TuningTabContent(
             onShowInfo = {
                 infoDialog = TuningInfoDialogData(
                     title = "Buffered Variable-Speed Streaming",
-                    body = "Incoming decoded tokens are queued in a memory buffer at full hardware speed without slowing inference or telemetry, then displayed at your chosen pace (1 to Max) until the buffer empties, after which display matches live tok/s.",
+                    body = "Incoming decoded tokens are queued in a memory buffer at full hardware speed without slowing inference or telemetry, then revealed smoothly at your chosen pace (1 to Max).",
                 )
             },
             modifier = Modifier.testTag("buffered_streaming_switch"),
@@ -880,67 +820,60 @@ private fun TuningTabContent(
             )
         }
 
-        SectionHeaderWithInfo(
-            title = "Word Reveal Sweep Animation",
-            infoTitle = "Word Reveal Sweep Modes",
-            infoBody = "Off renders text immediately. Performance runs a lightweight per-word alpha step exclusively on the newest trailing text block for maximum throughput. Quality applies a smooth left-to-right gradient opacity sweep across incoming words with customizable duration, gradient softness, and inactive opacity.",
-            onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
-        )
-
-        SingleChoiceSegmentedButtonRow(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            SweepAnimationMode.entries.forEachIndexed { index, mode ->
-                SegmentedButton(
-                    selected = tuning.sweepAnimationMode == mode,
-                    onClick = { onUpdateTuning { it.copy(sweepAnimationMode = mode) } },
-                    shape = SegmentedButtonDefaults.itemShape(
-                        index = index,
-                        count = SweepAnimationMode.entries.size,
-                    ),
-                    modifier = Modifier.testTag("sweep_mode_${mode.name.lowercase()}"),
-                ) {
-                    Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-
-        Text(
-            text = when (tuning.sweepAnimationMode) {
-                SweepAnimationMode.OFF -> "Instant rendering with zero animation work."
-                SweepAnimationMode.PERFORMANCE -> "Fast word-fade on the trailing active block only; settled paragraphs are cached."
-                SweepAnimationMode.QUALITY -> "Smooth left-to-right horizontal gradient sweep per incoming word."
+        val paceAllowsSweep = tuning.enableBufferedStreaming && !tuning.isStreamingPaceUnthrottled
+        CompactSwitchRow(
+            title = "Word Reveal Blur Sweep (GPU)",
+            valueLabel = if (!paceAllowsSweep) {
+                "Requires Pace"
+            } else if (tuning.enableSweepAnimation) {
+                "GPU Blur"
+            } else {
+                "Off"
             },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            checked = tuning.enableSweepAnimation && paceAllowsSweep,
+            enabled = paceAllowsSweep,
+            onCheckedChange = { checked -> onUpdateTuning { it.copy(enableSweepAnimation = checked) } },
+            onShowInfo = {
+                infoDialog = TuningInfoDialogData(
+                    title = "Word Reveal Blur Sweep (GPU)",
+                    body = "Requires Buffered Stream Pace (1–60 tok/s). Buffers at least one full word before reveal and gently slows pacing when the word buffer runs low so GPU blur + alpha transitions stay fluid with zero CPU relayouts.",
+                )
+            },
+            modifier = Modifier.testTag("sweep_animation_switch"),
         )
 
-        if (tuning.sweepAnimationMode == SweepAnimationMode.QUALITY) {
+        if (!paceAllowsSweep) {
+            LoomText(
+                text = "Turn on Buffered Stream Pace (below Max) to activate GPU blur sweep.",
+                style = LoomTheme.typography.bodySmall,
+                color = LoomTheme.colors.onSurfaceVariant,
+            )
+        } else if (tuning.enableSweepAnimation) {
             LabeledSliderRow(
                 label = "Sweep Duration",
                 valueText = "${tuning.sweepDurationMs} ms",
                 value = tuning.sweepDurationMs.toFloat(),
                 onValueChange = { v ->
-                    val snapped = ((v / 20f).roundToInt() * 20).coerceIn(80, 800)
+                    val snapped = ((v / 20f).roundToInt() * 20).coerceIn(80, 600)
                     onUpdateTuning { it.copy(sweepDurationMs = snapped) }
                 },
-                valueRange = 80f..800f,
+                valueRange = 80f..600f,
                 onShowInfo = null,
                 sliderTag = "sweep_duration_slider",
             )
             LabeledSliderRow(
-                label = "Gradient Softness",
-                valueText = "${(tuning.sweepGradientSoftness * 100).roundToInt()}%",
-                value = tuning.sweepGradientSoftness,
+                label = "GPU Blur Radius (API 31+)",
+                valueText = String.format(Locale.ROOT, "%.1f dp", tuning.sweepBlurRadiusDp),
+                value = tuning.sweepBlurRadiusDp,
                 onValueChange = { v ->
-                    onUpdateTuning { it.copy(sweepGradientSoftness = v.coerceIn(0.10f, 0.95f)) }
+                    onUpdateTuning { it.copy(sweepBlurRadiusDp = v.coerceIn(0f, 8f)) }
                 },
-                valueRange = 0.10f..0.95f,
+                valueRange = 0f..8f,
                 onShowInfo = null,
-                sliderTag = "sweep_softness_slider",
+                sliderTag = "sweep_blur_slider",
             )
             LabeledSliderRow(
-                label = "Inactive Opacity",
+                label = "Start Opacity",
                 valueText = "${(tuning.sweepInactiveOpacity * 100).roundToInt()}%",
                 value = tuning.sweepInactiveOpacity,
                 onValueChange = { v ->
@@ -952,9 +885,8 @@ private fun TuningTabContent(
             )
         }
 
-        HorizontalDivider()
+        LoomHorizontalDivider()
 
-        // Theme & Display
         SectionHeaderWithInfo(
             title = "Theme & Display",
             infoTitle = "Adaptive Display & Custom Theme",
@@ -964,10 +896,15 @@ private fun TuningTabContent(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ThemePreference.entries.forEach { pref ->
-                FilterChip(
+                LoomFilterChip(
                     selected = tuning.themePreference == pref,
                     onClick = { onUpdateTuning { it.copy(themePreference = pref) } },
-                    label = { Text(pref.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                    label = {
+                        LoomText(
+                            text = pref.name.lowercase().replaceFirstChar { it.uppercase() },
+                            style = LoomTheme.typography.labelMedium,
+                        )
+                    },
                 )
             }
         }
@@ -1015,13 +952,12 @@ private fun TuningTabContent(
             onCheckedChange = { checked -> onUpdateTuning { it.copy(unloadOnBackground = checked) } },
         )
 
-        HorizontalDivider()
+        LoomHorizontalDivider()
 
-        // Advanced SoC & Native Kernels Section
-        Surface(
+        LoomSurface(
             onClick = { advancedExpanded = !advancedExpanded },
             shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = LoomTheme.colors.surfaceContainerHigh,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("advanced_section_header"),
@@ -1031,19 +967,19 @@ private fun TuningTabContent(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Advanced · SoC & Kernels", style = MaterialTheme.typography.titleSmall)
-                    Text(
+                    LoomText("Advanced · SoC & Kernels", style = LoomTheme.typography.titleSmall)
+                    LoomText(
                         text = socProfile.activeOptimizationsSummary(
                             kleidiaiEnabled = tuning.enableKleidiai,
                             adaptive120HzEnabled = tuning.adaptiveHighRefreshRate,
                         ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                IconButton(
+                LoomIconButton(
                     onClick = {
                         infoDialog = TuningInfoDialogData(
                             title = "SoC Hardware & Optimizations",
@@ -1058,14 +994,16 @@ private fun TuningTabContent(
                     },
                     modifier = Modifier.testTag("soc_info_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Info,
+                    LoomIcon(
+                        imageVector = LoomIcons.Info,
                         contentDescription = "Inspect SoC capabilities",
+                        modifier = Modifier.size(18.dp),
                     )
                 }
-                Icon(
-                    imageVector = if (advancedExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                LoomIcon(
+                    imageVector = if (advancedExpanded) LoomIcons.ExpandLess else LoomIcons.ExpandMore,
                     contentDescription = "Expand advanced settings",
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -1090,19 +1028,18 @@ private fun TuningTabContent(
                 )
 
                 if (needsKleidiaiReload) {
-                    FilledTonalButton(
+                    LoomFilledTonalButton(
                         onClick = onReloadActiveModel,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("reload_kleidiai_button"),
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        LoomIcon(LoomIcons.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reload Now (Auto-Reloads on Send)")
+                        LoomText("Reload Now (Auto-Reloads on Send)", style = LoomTheme.typography.labelLarge)
                     }
                 }
 
-                // CPU Threads (GGUF / non-auto)
                 Column {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1110,33 +1047,33 @@ private fun TuningTabContent(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
+                            LoomText(
                                 text = "CPU Threads: ${tuning.cpuThreads} / ${cpuProfile.totalCores}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = LoomTheme.typography.bodyMedium,
                             )
-                            IconButton(
+                            LoomIconButton(
                                 onClick = {
                                     infoDialog = TuningInfoDialogData(
                                         title = "CPU Threads",
-                                        body = "Controls llama.cpp thread count and matches PerformanceHintManager hints. LiteRT-LM automatically manages CPU thread affinity. Detected ${cpuProfile.bigCoreCount} performance cores.",
+                                        body = "Controls llama.cpp thread count and matches PerformanceHintManager hints. LiteRT-LM runs strictly on GPU OpenCL. Detected ${cpuProfile.bigCoreCount} performance cores.",
                                     )
                                 },
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Info,
+                                LoomIcon(
+                                    imageVector = LoomIcons.Info,
                                     contentDescription = "CPU threads info",
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
-                        FilterChip(
+                        LoomFilterChip(
                             selected = tuning.cpuThreads == cpuProfile.bigCoreCount,
                             onClick = { onUpdateTuning { it.copy(cpuThreads = cpuProfile.bigCoreCount) } },
-                            label = { Text("Big (${cpuProfile.bigCoreCount})") },
+                            label = { LoomText("Big (${cpuProfile.bigCoreCount})", style = LoomTheme.typography.labelMedium) },
                             modifier = Modifier.testTag("match_big_cores_chip"),
                         )
                     }
-                    Slider(
+                    LoomSlider(
                         value = tuning.cpuThreads.toFloat(),
                         onValueChange = { v -> onUpdateTuning { it.copy(cpuThreads = v.roundToInt()) } },
                         valueRange = 1f..8f,
@@ -1145,18 +1082,17 @@ private fun TuningTabContent(
                     )
                 }
 
-                // Batch & Micro-Batch (GGUF)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
+                        LoomText(
                             text = "Prompt Batch Size (n_batch): ${tuning.batchSize}",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = LoomTheme.typography.bodyMedium,
                         )
-                        IconButton(
+                        LoomIconButton(
                             onClick = {
                                 infoDialog = TuningInfoDialogData(
                                     title = "Prompt Batch & Micro-Batch (n_batch / n_ubatch)",
@@ -1164,8 +1100,8 @@ private fun TuningTabContent(
                                 )
                             },
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
+                            LoomIcon(
+                                imageVector = LoomIcons.Info,
                                 contentDescription = "Batch size info",
                                 modifier = Modifier.size(18.dp),
                             )
@@ -1178,7 +1114,7 @@ private fun TuningTabContent(
                             .horizontalScroll(rememberScrollState()),
                     ) {
                         listOf(128, 256, 512, 1024).forEach { b ->
-                            FilterChip(
+                            LoomFilterChip(
                                 selected = tuning.batchSize == b,
                                 onClick = {
                                     onUpdateTuning {
@@ -1188,14 +1124,14 @@ private fun TuningTabContent(
                                         )
                                     }
                                 },
-                                label = { Text("$b") },
+                                label = { LoomText("$b", style = LoomTheme.typography.labelMedium) },
                                 modifier = Modifier.testTag("batch_chip_$b"),
                             )
                         }
                     }
-                    Text(
+                    LoomText(
                         text = "Physical Micro-Batch (n_ubatch): ${tuning.effectiveUbatchSize(tuning.chatContextLength)}",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = LoomTheme.typography.bodyMedium,
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1205,52 +1141,48 @@ private fun TuningTabContent(
                     ) {
                         listOf(64, 128, 256, 512).forEach { ub ->
                             val enabled = ub <= tuning.effectiveBatchSize(tuning.chatContextLength)
-                            FilterChip(
+                            LoomFilterChip(
                                 selected = tuning.ubatchSize == ub,
                                 enabled = enabled,
                                 onClick = { onUpdateTuning { it.copy(ubatchSize = ub) } },
-                                label = { Text("$ub") },
+                                label = { LoomText("$ub", style = LoomTheme.typography.labelMedium) },
                                 modifier = Modifier.testTag("ubatch_chip_$ub"),
                             )
                         }
                     }
                 }
 
-                // FlashAttention (GGUF)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("FlashAttention (GGUF)", style = MaterialTheme.typography.bodyMedium)
-                        IconButton(
+                        LoomText("FlashAttention (GGUF)", style = LoomTheme.typography.bodyMedium)
+                        LoomIconButton(
                             onClick = {
                                 infoDialog = TuningInfoDialogData(
                                     title = "FlashAttention",
-                                    body = "Replaces standard quadratic attention scratch buffers with tiled FlashAttention in llama.cpp, reducing long-context RAM spikes. Note: server-style multi-tenant Blocked PagedAttention is N/A for single-user mobile inference.",
+                                    body = "Replaces standard quadratic attention scratch buffers with tiled FlashAttention in llama.cpp, reducing long-context RAM spikes.",
                                 )
                             },
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
+                            LoomIcon(
+                                imageVector = LoomIcons.Info,
                                 contentDescription = "FlashAttention info",
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                     }
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        FlashAttentionMode.entries.forEachIndexed { idx, mode ->
-                            SegmentedButton(
-                                selected = tuning.flashAttentionMode == mode,
-                                onClick = { onUpdateTuning { it.copy(flashAttentionMode = mode) } },
-                                shape = SegmentedButtonDefaults.itemShape(idx, FlashAttentionMode.entries.size),
-                                modifier = Modifier.testTag("flash_attn_${mode.name.lowercase()}"),
-                            ) {
-                                Text(mode.label)
-                            }
-                        }
-                    }
+                    LoomSegmentedRow(
+                        items = FlashAttentionMode.entries.map { it.label },
+                        selectedIndex = FlashAttentionMode.entries.indexOf(tuning.flashAttentionMode).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            val mode = FlashAttentionMode.entries[idx]
+                            onUpdateTuning { it.copy(flashAttentionMode = mode) }
+                        },
+                        testTags = FlashAttentionMode.entries.map { "flash_attn_${it.name.lowercase()}" },
+                    )
                 }
 
                 CompactSwitchRow(
@@ -1275,7 +1207,7 @@ private fun TuningTabContent(
                     onShowInfo = {
                         infoDialog = TuningInfoDialogData(
                             title = "Speculative Decoding (GGUF)",
-                            body = "Pairs your main GGUF Chat Model with an opt-in small GGUF Draft Model assigned in the Models tab. Holds both models in RAM simultaneously; auto-loads on next message or reload.",
+                            body = "Pairs your main GGUF Chat Model with an opt-in small GGUF Draft Model assigned in the Models tab using native C++ llama.cpp batched target verification.",
                         )
                     },
                     modifier = Modifier.testTag("speculative_decoding_switch"),
@@ -1302,16 +1234,16 @@ private fun TuningTabContent(
                             totalDeviceRamMb = totalRamMb,
                             availableDeviceRamMb = availRamMb,
                         )
-                        Text(
+                        LoomText(
                             text = "Draft: $activeDraftModelName · Combined Est: ~${dualEst.totalPredictedMb} MB (${dualEst.riskLevel.name})",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = LoomTheme.typography.bodySmall,
+                            color = LoomTheme.colors.onSurfaceVariant,
                         )
                     } else {
-                        Text(
+                        LoomText(
                             text = "Assign an opt-in GGUF model to the Draft slot in Models & Engine to activate.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary,
+                            style = LoomTheme.typography.bodySmall,
+                            color = LoomTheme.colors.secondary,
                         )
                     }
                 }
@@ -1340,15 +1272,14 @@ private fun TuningTabContent(
                         modifier = Modifier.weight(1f),
                     ) {
                         Column {
-                            Text("Inference Shader Cache", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = TelemetryHelper.formatBytes(shaderCacheSizeBytes)
-                                    .let { if (shaderCacheSizeBytes == 0L) "0 B" else it },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            LoomText("Inference Shader Cache", style = LoomTheme.typography.bodyMedium)
+                            LoomText(
+                                text = if (shaderCacheSizeBytes == 0L) "0 B" else TelemetryHelper.formatBytes(shaderCacheSizeBytes),
+                                style = LoomTheme.typography.labelSmall,
+                                color = LoomTheme.colors.onSurfaceVariant,
                             )
                         }
-                        IconButton(
+                        LoomIconButton(
                             onClick = {
                                 infoDialog = TuningInfoDialogData(
                                     title = "Inference-Only Caching",
@@ -1356,63 +1287,63 @@ private fun TuningTabContent(
                                 )
                             },
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Info,
+                            LoomIcon(
+                                imageVector = LoomIcons.Info,
                                 contentDescription = "Shader cache info",
                                 modifier = Modifier.size(18.dp),
                             )
                         }
                     }
-                    OutlinedButton(
+                    LoomOutlinedButton(
                         onClick = onClearShaderCache,
                         enabled = shaderCacheSizeBytes > 0L,
                         modifier = Modifier.testTag("clear_shader_cache_button"),
                     ) {
-                        Text("Clear")
+                        LoomText("Clear", style = LoomTheme.typography.labelLarge)
                     }
                 }
 
-                FilledTonalButton(
+                LoomFilledTonalButton(
                     onClick = onOpenBenchmark,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("open_benchmark_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Speed,
+                    LoomIcon(
+                        imageVector = LoomIcons.Speed,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Open Benchmarking Suite")
+                    LoomText("Open Benchmarking Suite", style = LoomTheme.typography.labelLarge)
                 }
 
-                FilledTonalButton(
+                LoomFilledTonalButton(
                     onClick = onOpenTechnicalLogs,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("open_technical_logs_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Terminal,
+                    LoomIcon(
+                        imageVector = LoomIcons.Terminal,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Inspect Technical Runtime Logs")
+                    LoomText("Inspect Technical Runtime Logs", style = LoomTheme.typography.labelLarge)
                 }
             }
         }
     }
 
     infoDialog?.let { info ->
-        AlertDialog(
+        LoomAlertDialog(
             onDismissRequest = { infoDialog = null },
-            title = { Text(info.title) },
-            text = { Text(info.body, style = MaterialTheme.typography.bodyMedium) },
+            title = { LoomText(info.title, style = LoomTheme.typography.titleLarge) },
+            text = { LoomText(info.body, style = LoomTheme.typography.bodyMedium) },
             confirmButton = {
-                TextButton(onClick = { infoDialog = null }) {
-                    Text("Got it")
+                LoomTextButton(onClick = { infoDialog = null }) {
+                    LoomText("Got it", style = LoomTheme.typography.labelLarge)
                 }
             },
         )
@@ -1431,15 +1362,15 @@ private fun SectionHeaderWithInfo(
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(title, style = MaterialTheme.typography.titleSmall)
-        IconButton(
+        LoomText(title, style = LoomTheme.typography.titleSmall)
+        LoomIconButton(
             onClick = { onShowInfo(infoTitle, infoBody) },
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Info,
+            LoomIcon(
+                imageVector = LoomIcons.Info,
                 contentDescription = "$title details",
                 modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = LoomTheme.colors.onSurfaceVariant,
             )
         }
     }
@@ -1452,35 +1383,37 @@ private fun CompactSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     onShowInfo: (() -> Unit)? = null,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.fillMaxWidth(),
     ) {
-        Text(
+        LoomText(
             text = title,
-            style = MaterialTheme.typography.bodyMedium,
+            style = LoomTheme.typography.bodyMedium,
+            color = if (enabled) LoomTheme.colors.onSurface else LoomTheme.colors.onSurfaceVariant.copy(alpha = 0.55f),
             modifier = Modifier.weight(1f),
         )
-        Text(
+        LoomText(
             text = valueLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = LoomTheme.typography.labelSmall,
+            color = LoomTheme.colors.onSurfaceVariant,
         )
         if (onShowInfo != null) {
-            IconButton(onClick = onShowInfo) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
+            LoomIconButton(onClick = onShowInfo) {
+                LoomIcon(
+                    imageVector = LoomIcons.Info,
                     contentDescription = "$title info",
                     modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = LoomTheme.colors.onSurfaceVariant,
                 )
             }
         } else {
             Spacer(modifier = Modifier.width(8.dp))
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        LoomSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
     }
 }
 
@@ -1501,20 +1434,20 @@ private fun LabeledSliderRow(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "$label: $valueText", style = MaterialTheme.typography.labelLarge)
+                LoomText(text = "$label: $valueText", style = LoomTheme.typography.labelLarge)
                 if (onShowInfo != null) {
-                    IconButton(onClick = onShowInfo) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
+                    LoomIconButton(onClick = onShowInfo) {
+                        LoomIcon(
+                            imageVector = LoomIcons.Info,
                             contentDescription = "$label info",
                             modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = LoomTheme.colors.onSurfaceVariant,
                         )
                     }
                 }
             }
         }
-        Slider(
+        LoomSlider(
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,

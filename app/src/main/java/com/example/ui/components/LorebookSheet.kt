@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,32 +13,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,10 +26,10 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ImportedModelEntity
 import com.example.data.local.LorebookEntryEntity
 import com.example.data.model.InferenceTuningConfig
+import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.MonoCodeStyle
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LorebookSheet(
     entries: List<LorebookEntryEntity>,
@@ -71,19 +46,15 @@ fun LorebookSheet(
     onUpdateIntervalN: (Int) -> Unit,
     onUpdateBudget: (Int) -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var selectedTab by remember { mutableIntStateOf(0) }
     var editingEntry by remember { mutableStateOf<LorebookEntryEntity?>(null) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-    ) {
+    LoomModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(bottom = 24.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -91,45 +62,43 @@ fun LorebookSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Lorebook Memory", style = MaterialTheme.typography.titleLarge)
-                    Text(
+                    LoomText("Lorebook Memory", style = LoomTheme.typography.titleLarge)
+                    LoomText(
                         text = if (activeLoreModel != null) {
                             "Updater: ${activeLoreModel.displayName}"
                         } else {
                             "No dedicated Lorebook model assigned"
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = LoomTheme.typography.bodySmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
                     )
                 }
-                Button(
+                LoomButton(
                     onClick = onTriggerUpdateNow,
                     enabled = !isUpdatingLorebook && activeConversationId != null,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     modifier = Modifier.testTag("manual_lore_update_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
+                    LoomIcon(
+                        imageVector = LoomIcons.Refresh,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (isUpdatingLorebook) "Updating..." else "Update Now")
+                    LoomText(
+                        text = if (isUpdatingLorebook) "Updating..." else "Update Now",
+                        style = LoomTheme.typography.labelLarge,
+                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                listOf("Entries (${entries.size})", "Rules & Schedule").forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = selectedTab == idx,
-                        onClick = { selectedTab = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = 2),
-                    ) {
-                        Text(label)
-                    }
-                }
-            }
+            LoomSegmentedRow(
+                items = listOf("Entries (${entries.size})", "Rules & Schedule"),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it },
+            )
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -140,7 +109,7 @@ fun LorebookSheet(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedButton(
+                    LoomOutlinedButton(
                         onClick = {
                             editingEntry = LorebookEntryEntity(
                                 conversationId = activeConversationId,
@@ -153,21 +122,26 @@ fun LorebookSheet(
                             .fillMaxWidth()
                             .testTag("add_lore_entry_button"),
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        LoomIcon(
+                            imageVector = LoomIcons.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = LoomTheme.colors.primary,
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Lorebook Entry")
+                        LoomText("Add Lorebook Entry", style = LoomTheme.typography.labelLarge)
                     }
 
                     if (entries.isEmpty()) {
-                        Surface(
+                        LoomSurface(
                             shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = LoomTheme.colors.surfaceContainerLow,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(
+                            LoomText(
                                 text = "No lore entries yet. They populate automatically every ${tuning.lorebookAutoIntervalN} turns, when the app closes, or when you trigger an update.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = LoomTheme.typography.bodySmall,
+                                color = LoomTheme.colors.onSurfaceVariant,
                                 modifier = Modifier.padding(16.dp),
                             )
                         }
@@ -220,9 +194,9 @@ private fun LorebookEntryCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    Surface(
+    LoomSurface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = LoomTheme.colors.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -231,39 +205,50 @@ private fun LorebookEntryCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(entry.title, style = MaterialTheme.typography.titleSmall)
+                    LoomText(entry.title, style = LoomTheme.typography.titleSmall)
                     if (entry.keywords.isNotBlank()) {
-                        Text(
+                        LoomText(
                             text = "Triggers: ${entry.keywords}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
                         )
                     }
                 }
-                IconButton(onClick = { onTogglePinned(!entry.isPinned) }) {
-                    Icon(
-                        imageVector = if (entry.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                LoomIconButton(onClick = { onTogglePinned(!entry.isPinned) }) {
+                    LoomIcon(
+                        imageVector = if (entry.isPinned) LoomIcons.PushPin else LoomIcons.PushPinOutlined,
                         contentDescription = if (entry.isPinned) "Unpin entry" else "Always inject entry",
+                        modifier = Modifier.size(18.dp),
                         tint = if (entry.isPinned) {
-                            MaterialTheme.colorScheme.primary
+                            LoomTheme.colors.primary
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            LoomTheme.colors.onSurfaceVariant
                         },
                     )
                 }
-                IconButton(onClick = onEdit) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit entry")
+                LoomIconButton(onClick = onEdit) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Edit,
+                        contentDescription = "Edit entry",
+                        modifier = Modifier.size(18.dp),
+                        tint = LoomTheme.colors.onSurfaceVariant,
+                    )
                 }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete entry")
+                LoomIconButton(onClick = onDelete) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Delete,
+                        contentDescription = "Delete entry",
+                        modifier = Modifier.size(18.dp),
+                        tint = LoomTheme.colors.onSurfaceVariant,
+                    )
                 }
-                Switch(checked = entry.isEnabled, onCheckedChange = onToggleEnabled)
+                LoomSwitch(checked = entry.isEnabled, onCheckedChange = onToggleEnabled)
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
+            LoomText(
                 text = entry.content,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LoomTheme.typography.bodyMedium,
+                color = LoomTheme.colors.onSurfaceVariant,
             )
         }
     }
@@ -288,16 +273,16 @@ private fun LorebookRulesTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Column {
-            Text(
+            LoomText(
                 text = "Auto-Update Every N Turns: ${tuning.lorebookAutoIntervalN} turns",
-                style = MaterialTheme.typography.labelLarge,
+                style = LoomTheme.typography.labelLarge,
             )
-            Text(
+            LoomText(
                 text = "Also triggers cleanly when closing/backgrounding the app or via '/lore update'.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LoomTheme.typography.bodySmall,
+                color = LoomTheme.colors.onSurfaceVariant,
             )
-            Slider(
+            LoomSlider(
                 value = tuning.lorebookAutoIntervalN.toFloat().coerceIn(5f, 100f),
                 onValueChange = { raw ->
                     val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(5, 100)
@@ -310,16 +295,16 @@ private fun LorebookRulesTab(
         }
 
         Column {
-            Text(
+            LoomText(
                 text = "Prompt Lore Injection Budget: ${tuning.lorebookTokenBudget} tokens",
-                style = MaterialTheme.typography.labelLarge,
+                style = LoomTheme.typography.labelLarge,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(128, 256, 384, 512).forEach { budget ->
-                    FilterChip(
+                    LoomFilterChip(
                         selected = tuning.lorebookTokenBudget == budget,
                         onClick = { onUpdateBudget(budget) },
-                        label = { Text("$budget") },
+                        label = { LoomText("$budget", style = LoomTheme.typography.labelMedium) },
                     )
                 }
             }
@@ -331,12 +316,12 @@ private fun LorebookRulesTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Editable Lorebook Model Rules", style = MaterialTheme.typography.labelLarge)
-                TextButton(onClick = onResetRules) {
-                    Text("Reset Default")
+                LoomText("Editable Lorebook Model Rules", style = LoomTheme.typography.labelLarge)
+                LoomTextButton(onClick = onResetRules) {
+                    LoomText("Reset Default", style = LoomTheme.typography.labelLarge)
                 }
             }
-            OutlinedTextField(
+            LoomOutlinedTextField(
                 value = rulesDraft,
                 onValueChange = {
                     rulesDraft = it
@@ -350,10 +335,10 @@ private fun LorebookRulesTab(
                     .testTag("lorebook_rules_input"),
             )
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
+            LoomText(
                 text = "Concise rules keep the dedicated small Lorebook model fast and deterministic.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LoomTheme.typography.bodySmall,
+                color = LoomTheme.colors.onSurfaceVariant,
             )
         }
     }
@@ -371,29 +356,34 @@ private fun LorebookEntryEditorDialog(
     var content by remember { mutableStateOf(initial.content) }
     var isGlobal by remember { mutableStateOf(initial.conversationId == null) }
 
-    AlertDialog(
+    LoomAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial.id == 0L) "New Lore Entry" else "Edit Lore Entry") },
+        title = {
+            LoomText(
+                text = if (initial.id == 0L) "New Lore Entry" else "Edit Lore Entry",
+                style = LoomTheme.typography.titleLarge,
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                LoomOutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("Title / Entity") },
+                    label = "Title / Entity",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                LoomOutlinedTextField(
                     value = keywords,
                     onValueChange = { keywords = it },
-                    label = { Text("Trigger Keywords (comma-separated)") },
+                    label = "Trigger Keywords (comma-separated)",
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                OutlinedTextField(
+                LoomOutlinedTextField(
                     value = content,
                     onValueChange = { content = it },
-                    label = { Text("Concise Fact") },
+                    label = "Concise Fact",
                     minLines = 2,
                     maxLines = 5,
                     modifier = Modifier.fillMaxWidth(),
@@ -402,13 +392,17 @@ private fun LorebookEntryEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Global across all chats", modifier = Modifier.weight(1f))
-                    Switch(checked = isGlobal, onCheckedChange = { isGlobal = it })
+                    LoomText(
+                        text = "Global across all chats",
+                        style = LoomTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LoomSwitch(checked = isGlobal, onCheckedChange = { isGlobal = it })
                 }
             }
         },
         confirmButton = {
-            Button(
+            LoomButton(
                 onClick = {
                     onSave(
                         initial.copy(
@@ -421,12 +415,12 @@ private fun LorebookEntryEditorDialog(
                 },
                 enabled = title.isNotBlank() && content.isNotBlank(),
             ) {
-                Text("Save")
+                LoomText("Save", style = LoomTheme.typography.labelLarge)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            LoomTextButton(onClick = onDismiss) {
+                LoomText("Cancel", style = LoomTheme.typography.labelLarge)
             }
         },
     )

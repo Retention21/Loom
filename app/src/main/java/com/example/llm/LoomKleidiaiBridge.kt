@@ -178,6 +178,11 @@ object LoomKleidiaiBridge {
         return runCatching { nativeHasDraftLoaded() }.getOrDefault(false)
     }
 
+    fun setSpeculativeDraftTokens(draftTokens: Int) {
+        if (!hasExtendedControls()) return
+        runCatching { nativeSetSpeculativeDraftTokens(draftTokens.coerceIn(2, 8)) }
+    }
+
     fun isAvailable(): Boolean = ensureLoaded()
 
     fun hasKleidiaiKernels(): Boolean =
@@ -237,6 +242,8 @@ object LoomKleidiaiBridge {
     external fun nativeReleaseDraftModel()
 
     external fun nativeHasDraftLoaded(): Boolean
+
+    external fun nativeSetSpeculativeDraftTokens(draftTokens: Int)
 
     external fun nativeFormatChatPrompt(
         roles: Array<String>,

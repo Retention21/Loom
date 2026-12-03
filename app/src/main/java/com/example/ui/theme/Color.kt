@@ -1,13 +1,42 @@
 package com.example.ui.theme
 
-import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+@Immutable
+data class LoomColorScheme(
+    val primary: Color,
+    val onPrimary: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+    val secondary: Color,
+    val onSecondary: Color,
+    val secondaryContainer: Color,
+    val onSecondaryContainer: Color,
+    val tertiary: Color,
+    val onTertiary: Color,
+    val tertiaryContainer: Color,
+    val onTertiaryContainer: Color,
+    val error: Color,
+    val onError: Color,
+    val errorContainer: Color,
+    val onErrorContainer: Color,
+    val background: Color,
+    val onBackground: Color,
+    val surface: Color,
+    val onSurface: Color,
+    val onSurfaceVariant: Color,
+    val surfaceContainerLow: Color,
+    val surfaceContainer: Color,
+    val surfaceContainerHigh: Color,
+    val surfaceContainerHighest: Color,
+    val outline: Color,
+    val outlineVariant: Color,
+)
 
 // Editorial Graphite & Sage-Mint Fallback Palette (used when Dynamic Color is unavailable or disabled)
 val SageMint80 = Color(0xFF7EE8C6)
@@ -23,12 +52,19 @@ val SlateTealOnContainer80 = Color(0xFFCDE8DE)
 val AmberSoft80 = Color(0xFFE5C49F)
 val AmberSoftOn80 = Color(0xFF422C14)
 val AmberSoftContainer80 = Color(0xFF5B4228)
+val AmberSoftOnContainer80 = Color(0xFFFFDDBA)
+
+val ErrorDark80 = Color(0xFFFFB4AB)
+val OnErrorDark80 = Color(0xFF690005)
+val ErrorContainerDark80 = Color(0xFF93000A)
+val OnErrorContainerDark80 = Color(0xFFFFDAD6)
 
 val DarkBackground = Color(0xFF0E1215)
 val DarkSurface = Color(0xFF11161A)
 val DarkSurfaceContainerLow = Color(0xFF161C21)
 val DarkSurfaceContainer = Color(0xFF1B2228)
 val DarkSurfaceContainerHigh = Color(0xFF232B33)
+val DarkSurfaceContainerHighest = Color(0xFF2B353F)
 val DarkOnSurface = Color(0xFFE6ECE9)
 val DarkOnSurfaceVariant = Color(0xFFA3B0AA)
 val DarkOutline = Color(0xFF3A4641)
@@ -47,12 +83,19 @@ val SlateTealOnContainer40 = Color(0xFF072019)
 val AmberSoft40 = Color(0xFF765836)
 val AmberSoftOn40 = Color(0xFFFFFFFF)
 val AmberSoftContainer40 = Color(0xFFFFDDBA)
+val AmberSoftOnContainer40 = Color(0xFF2B1700)
+
+val ErrorLight40 = Color(0xFFBA1A1A)
+val OnErrorLight40 = Color(0xFFFFFFFF)
+val ErrorContainerLight40 = Color(0xFFFFDAD6)
+val OnErrorContainerLight40 = Color(0xFF410002)
 
 val LightBackground = Color(0xFFF7F9F8)
 val LightSurface = Color(0xFFF7F9F8)
 val LightSurfaceContainerLow = Color(0xFFF0F4F2)
 val LightSurfaceContainer = Color(0xFFE9EFEC)
 val LightSurfaceContainerHigh = Color(0xFFE1E8E4)
+val LightSurfaceContainerHighest = Color(0xFFD7E0DB)
 val LightOnSurface = Color(0xFF171D1B)
 val LightOnSurfaceVariant = Color(0xFF4A5651)
 val LightOutline = Color(0xFF75827C)
@@ -122,7 +165,7 @@ object CustomSeedColorPalette {
         )
     }
 
-    fun buildDarkScheme(seed: Color): ColorScheme {
+    fun buildDarkScheme(seed: Color): LoomColorScheme {
         val hsv = rgbToHsv(seed)
         val h = hsv[0]
         val s = hsv[1].coerceAtLeast(0.28f)
@@ -140,8 +183,9 @@ object CustomSeedColorPalette {
         val surfLow = hsvToColor(h, 0.14f, 0.13f)
         val surfMid = hsvToColor(h, 0.15f, 0.16f)
         val surfHigh = hsvToColor(h, 0.16f, 0.20f)
+        val surfHighest = hsvToColor(h, 0.17f, 0.25f)
 
-        return darkColorScheme(
+        return LoomColorScheme(
             primary = primary,
             onPrimary = onPrimary,
             primaryContainer = primaryContainer,
@@ -153,6 +197,11 @@ object CustomSeedColorPalette {
             tertiary = tertiary,
             onTertiary = hsvToColor((h + 60f) % 360f, 0.40f, 0.18f),
             tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = hsvToColor((h + 60f) % 360f, 0.24f, 0.94f),
+            error = ErrorDark80,
+            onError = OnErrorDark80,
+            errorContainer = ErrorContainerDark80,
+            onErrorContainer = OnErrorContainerDark80,
             background = bg,
             onBackground = DarkOnSurface,
             surface = surface,
@@ -161,12 +210,13 @@ object CustomSeedColorPalette {
             surfaceContainerLow = surfLow,
             surfaceContainer = surfMid,
             surfaceContainerHigh = surfHigh,
+            surfaceContainerHighest = surfHighest,
             outline = hsvToColor(h, 0.15f, 0.32f),
             outlineVariant = hsvToColor(h, 0.14f, 0.22f),
         )
     }
 
-    fun buildLightScheme(seed: Color): ColorScheme {
+    fun buildLightScheme(seed: Color): LoomColorScheme {
         val hsv = rgbToHsv(seed)
         val h = hsv[0]
         val s = hsv[1].coerceAtLeast(0.32f)
@@ -183,8 +233,9 @@ object CustomSeedColorPalette {
         val surfLow = hsvToColor(h, 0.05f, 0.95f)
         val surfMid = hsvToColor(h, 0.06f, 0.92f)
         val surfHigh = hsvToColor(h, 0.07f, 0.89f)
+        val surfHighest = hsvToColor(h, 0.08f, 0.85f)
 
-        return lightColorScheme(
+        return LoomColorScheme(
             primary = primary,
             onPrimary = Color.White,
             primaryContainer = primaryContainer,
@@ -196,6 +247,11 @@ object CustomSeedColorPalette {
             tertiary = tertiary,
             onTertiary = Color.White,
             tertiaryContainer = tertiaryContainer,
+            onTertiaryContainer = hsvToColor((h + 60f) % 360f, 0.48f, 0.16f),
+            error = ErrorLight40,
+            onError = OnErrorLight40,
+            errorContainer = ErrorContainerLight40,
+            onErrorContainer = OnErrorContainerLight40,
             background = bg,
             onBackground = LightOnSurface,
             surface = surface,
@@ -204,6 +260,7 @@ object CustomSeedColorPalette {
             surfaceContainerLow = surfLow,
             surfaceContainer = surfMid,
             surfaceContainerHigh = surfHigh,
+            surfaceContainerHighest = surfHighest,
             outline = hsvToColor(h, 0.12f, 0.50f),
             outlineVariant = hsvToColor(h, 0.08f, 0.80f),
         )

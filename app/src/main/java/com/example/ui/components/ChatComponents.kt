@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -29,40 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Book
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -85,13 +53,11 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ChatMessageEntity
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
-import com.example.data.model.SweepAnimationMode
 import com.example.llm.ActiveModelState
 import com.example.llm.ThoughtParser
-import com.example.ui.theme.MonoCodeStyle
+import com.example.ui.theme.LoomTheme
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatTopBar(
     modelState: ActiveModelState,
@@ -104,49 +70,56 @@ fun ChatTopBar(
     onToggleTelemetry: () -> Unit,
     onNewChat: () -> Unit,
 ) {
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = MaterialTheme.colorScheme.surface,
-        ),
-        navigationIcon = {
-            IconButton(
-                onClick = onOpenDrawer,
-                modifier = Modifier.testTag("drawer_menu_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Menu,
-                    contentDescription = "Open conversations drawer",
-                )
-            }
-        },
-        title = {
-            Surface(
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(LoomTheme.colors.surface)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+    ) {
+        LoomIconButton(
+            onClick = onOpenDrawer,
+            modifier = Modifier.testTag("drawer_menu_button"),
+        ) {
+            LoomIcon(
+                imageVector = LoomIcons.Menu,
+                contentDescription = "Open conversations drawer",
+                tint = LoomTheme.colors.onSurface,
+            )
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        Box(modifier = Modifier.weight(1f)) {
+            LoomSurface(
                 onClick = onOpenModelSheet,
                 shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = LoomTheme.colors.surfaceContainerHigh,
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
+                    .defaultMinSize(minHeight = 48.dp)
                     .testTag("model_selector_pill"),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     if (modelState.isLoading || isUpdatingLore) {
-                        CircularProgressIndicator(
+                        LoomCircularProgressIndicator(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     } else {
-                        Icon(
-                            imageVector = Icons.Default.Memory,
+                        LoomIcon(
+                            imageVector = LoomIcons.Memory,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                             tint = if (modelState.loadedModel != null) {
-                                MaterialTheme.colorScheme.primary
+                                LoomTheme.colors.primary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                LoomTheme.colors.onSurfaceVariant
                             },
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -158,73 +131,76 @@ fun ChatTopBar(
                         modelState.loadedModel != null -> modelState.loadedModel.displayName
                         else -> "Select Model"
                     }
-                    Text(
+                    LoomText(
                         text = titleText,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = LoomTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 136.dp),
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.Default.ExpandMore,
+                    LoomIcon(
+                        imageVector = LoomIcons.ExpandMore,
                         contentDescription = "Choose model or engine",
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = LoomTheme.colors.onSurfaceVariant,
                     )
                 }
             }
-        },
-        actions = {
-            IconButton(
-                onClick = onToggleTelemetry,
-                modifier = Modifier.testTag("toggle_telemetry_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Speed,
-                    contentDescription = if (showTelemetry) {
-                        "Hide live telemetry strip"
-                    } else {
-                        "Show live telemetry strip"
-                    },
-                    tint = if (showTelemetry) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+        }
+
+        LoomIconButton(
+            onClick = onToggleTelemetry,
+            modifier = Modifier.testTag("toggle_telemetry_button"),
+        ) {
+            LoomIcon(
+                imageVector = LoomIcons.Speed,
+                contentDescription = if (showTelemetry) {
+                    "Hide live telemetry strip"
+                } else {
+                    "Show live telemetry strip"
+                },
+                tint = if (showTelemetry) {
+                    LoomTheme.colors.primary
+                } else {
+                    LoomTheme.colors.onSurfaceVariant
+                },
+            )
+        }
+
+        LoomIconButton(
+            onClick = onOpenLorebook,
+            modifier = Modifier.testTag("lorebook_button"),
+        ) {
+            Box {
+                LoomIcon(
+                    imageVector = LoomIcons.AutoStories,
+                    contentDescription = "Open Lorebook ($loreCount entries)",
+                    tint = LoomTheme.colors.onSurface,
                 )
-            }
-            IconButton(
-                onClick = onOpenLorebook,
-                modifier = Modifier.testTag("lorebook_button"),
-            ) {
-                Box {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoStories,
-                        contentDescription = "Open Lorebook ($loreCount entries)",
+                if (loreCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(LoomTheme.colors.primary)
                     )
-                    if (loreCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                    }
                 }
             }
-            IconButton(
-                onClick = onNewChat,
-                modifier = Modifier.testTag("new_chat_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.EditNote,
-                    contentDescription = "Start new chat",
-                )
-            }
-        },
-    )
+        }
+
+        LoomIconButton(
+            onClick = onNewChat,
+            modifier = Modifier.testTag("new_chat_button"),
+        ) {
+            LoomIcon(
+                imageVector = LoomIcons.EditNote,
+                contentDescription = "Start new chat",
+                tint = LoomTheme.colors.onSurface,
+            )
+        }
+    }
 }
 
 @Composable
@@ -236,8 +212,8 @@ fun TelemetryStrip(
     onRefreshRam: () -> Unit,
     onOpenBenchmark: () -> Unit = {},
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    LoomSurface(
+        color = LoomTheme.colors.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -265,24 +241,24 @@ fun TelemetryStrip(
                 } else {
                     "-- ms"
                 }
-                Text(
-                    text = "$tpsStr · $ttftStr · ${telemetry.appPssMb}MB PSS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                LoomText(
+                    text = "$tpsStr · $ttftStr · ${telemetry.appPssMb}MB RSS",
+                    style = LoomTheme.typography.labelSmall,
+                    color = LoomTheme.colors.onSurfaceVariant,
                 )
                 if (activeLoreMatches > 0) {
-                    Text(
+                    LoomText(
                         text = "· $activeLoreMatches lore",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.primary,
                     )
                 }
                 modelState.activeBackend?.let { backend ->
                     val detail = modelState.runtimeDetail?.let { " ($it)" }.orEmpty()
-                    Text(
+                    LoomText(
                         text = "· ${modelState.activeEngineType?.displayName ?: ""}$detail ${backend.name}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.secondary,
                     )
                 }
             }
@@ -291,52 +267,52 @@ fun TelemetryStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Surface(
+                LoomSurface(
                     onClick = onOpenBenchmark,
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = LoomTheme.colors.surfaceContainerHigh,
                     modifier = Modifier.testTag("telemetry_benchmark_button"),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Speed,
+                        LoomIcon(
+                            imageVector = LoomIcons.Speed,
                             contentDescription = "Open Benchmarking Suite",
                             modifier = Modifier.size(13.dp),
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = LoomTheme.colors.primary,
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(
+                        LoomText(
                             text = "Bench",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
                         )
                     }
                 }
                 if (modelState.loadedModel != null) {
-                    Surface(
+                    LoomSurface(
                         onClick = onUnloadClick,
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = LoomTheme.colors.surfaceContainerHigh,
                         modifier = Modifier.testTag("quick_unload_button"),
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.PowerSettingsNew,
+                            LoomIcon(
+                                imageVector = LoomIcons.PowerSettingsNew,
                                 contentDescription = "Unload model from RAM",
                                 modifier = Modifier.size(13.dp),
-                                tint = MaterialTheme.colorScheme.error,
+                                tint = LoomTheme.colors.error,
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(
+                            LoomText(
                                 text = "Unload",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
+                                style = LoomTheme.typography.labelSmall,
+                                color = LoomTheme.colors.error,
                             )
                         }
                     }
@@ -352,9 +328,9 @@ fun ChatMessageList(
     streamingContent: String,
     isGenerating: Boolean,
     enableThinkingMode: Boolean,
-    sweepMode: SweepAnimationMode = SweepAnimationMode.PERFORMANCE,
-    sweepDurationMs: Int = 240,
-    sweepGradientSoftness: Float = 0.45f,
+    enableSweep: Boolean = false,
+    sweepDurationMs: Int = 220,
+    sweepBlurRadiusDp: Float = 3.5f,
     sweepInactiveOpacity: Float = 0.0f,
     scrollToBottomNonce: Int = 0,
     onEditAndRegenerate: (Long, String) -> Unit,
@@ -378,7 +354,6 @@ fun ChatMessageList(
         }
     }
 
-    // Unconditionally scroll to the latest item every time the user sends a prompt or edits/regenerates
     LaunchedEffect(scrollToBottomNonce, messages.size, isGenerating) {
         if (totalCount <= 0) return@LaunchedEffect
         val sendTriggered = scrollToBottomNonce != lastHandledScrollNonce
@@ -417,9 +392,9 @@ fun ChatMessageList(
                 engineLabel = msg.engineLabel,
                 enableThinkingMode = enableThinkingMode,
                 isGenerating = isGenerating,
-                sweepMode = sweepMode,
+                enableSweep = enableSweep,
                 sweepDurationMs = sweepDurationMs,
-                sweepGradientSoftness = sweepGradientSoftness,
+                sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
                 onRequestEdit = if (msg.role == MessageRole.USER) {
                     { editingMessage = msg }
@@ -433,9 +408,9 @@ fun ChatMessageList(
                 StreamingAssistantRow(
                     streamingContent = streamingContent,
                     enableThinkingMode = enableThinkingMode,
-                    sweepMode = sweepMode,
+                    enableSweep = enableSweep,
                     sweepDurationMs = sweepDurationMs,
-                    sweepGradientSoftness = sweepGradientSoftness,
+                    sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
                 )
             }
@@ -458,9 +433,9 @@ fun ChatMessageList(
 private fun StreamingAssistantRow(
     streamingContent: String,
     enableThinkingMode: Boolean,
-    sweepMode: SweepAnimationMode,
+    enableSweep: Boolean,
     sweepDurationMs: Int,
-    sweepGradientSoftness: Float,
+    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
     MessageItemRow(
@@ -472,9 +447,9 @@ private fun StreamingAssistantRow(
         enableThinkingMode = enableThinkingMode,
         isGenerating = true,
         isStreamingRow = true,
-        sweepMode = sweepMode,
+        enableSweep = enableSweep,
         sweepDurationMs = sweepDurationMs,
-        sweepGradientSoftness = sweepGradientSoftness,
+        sweepBlurRadiusDp = sweepBlurRadiusDp,
         sweepInactiveOpacity = sweepInactiveOpacity,
         onRequestEdit = null,
     )
@@ -491,9 +466,9 @@ private fun MessageItemRow(
     enableThinkingMode: Boolean,
     isGenerating: Boolean,
     isStreamingRow: Boolean = false,
-    sweepMode: SweepAnimationMode = SweepAnimationMode.PERFORMANCE,
-    sweepDurationMs: Int = 240,
-    sweepGradientSoftness: Float = 0.45f,
+    enableSweep: Boolean = false,
+    sweepDurationMs: Int = 220,
+    sweepBlurRadiusDp: Float = 3.5f,
     sweepInactiveOpacity: Float = 0.0f,
     onRequestEdit: (() -> Unit)? = null,
 ) {
@@ -512,9 +487,9 @@ private fun MessageItemRow(
                     .align(Alignment.CenterEnd)
                     .widthIn(max = 520.dp),
             ) {
-                Surface(
+                LoomSurface(
                     shape = RoundedCornerShape(22.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = LoomTheme.colors.surfaceContainerHigh,
                     modifier = Modifier
                         .clip(RoundedCornerShape(22.dp))
                         .combinedClickable(
@@ -526,23 +501,23 @@ private fun MessageItemRow(
                         )
                         .testTag("user_message_bubble"),
                 ) {
-                    Text(
+                    LoomText(
                         text = content,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        style = LoomTheme.typography.bodyLarge,
+                        color = LoomTheme.colors.onSurface,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
                 }
 
-                DropdownMenu(
+                LoomDropdownMenu(
                     expanded = showUserMenu,
                     onDismissRequest = { showUserMenu = false },
                 ) {
                     if (onRequestEdit != null) {
-                        DropdownMenuItem(
-                            text = { Text("Edit & Regenerate") },
+                        LoomDropdownMenuItem(
+                            text = { LoomText("Edit & Regenerate") },
                             leadingIcon = {
-                                Icon(Icons.Outlined.Edit, contentDescription = null)
+                                LoomIcon(LoomIcons.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                             },
                             enabled = !isGenerating,
                             onClick = {
@@ -552,10 +527,10 @@ private fun MessageItemRow(
                             modifier = Modifier.testTag("edit_regenerate_menu_item"),
                         )
                     }
-                    DropdownMenuItem(
-                        text = { Text("Copy") },
+                    LoomDropdownMenuItem(
+                        text = { LoomText("Copy") },
                         leadingIcon = {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null)
+                            LoomIcon(LoomIcons.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                         },
                         onClick = {
                             showUserMenu = false
@@ -569,17 +544,17 @@ private fun MessageItemRow(
                 verticalAlignment = Alignment.Top,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Surface(
+                LoomSurface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = LoomTheme.colors.primaryContainer,
                     modifier = Modifier.size(28.dp),
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        LoomIcon(
+                            imageVector = LoomIcons.AutoAwesome,
                             contentDescription = "Assistant",
                             modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = LoomTheme.colors.onPrimaryContainer,
                         )
                     }
                 }
@@ -589,9 +564,9 @@ private fun MessageItemRow(
                         content = content,
                         enableThinkingMode = enableThinkingMode,
                         isStreamingRow = isStreamingRow,
-                        sweepMode = sweepMode,
+                        enableSweep = enableSweep,
                         sweepDurationMs = sweepDurationMs,
-                        sweepGradientSoftness = sweepGradientSoftness,
+                        sweepBlurRadiusDp = sweepBlurRadiusDp,
                         sweepInactiveOpacity = sweepInactiveOpacity,
                     )
 
@@ -600,33 +575,33 @@ private fun MessageItemRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        IconButton(
+                        LoomIconButton(
                             onClick = { clipboard.setText(AnnotatedString(content)) },
-                            modifier = Modifier.size(32.dp),
+                            modifier = Modifier.size(36.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
+                            LoomIcon(
+                                imageVector = LoomIcons.ContentCopy,
                                 contentDescription = "Copy response",
                                 modifier = Modifier.size(15.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = LoomTheme.colors.onSurfaceVariant,
                             )
                         }
                         if (tokensPerSecond != null && tokensPerSecond > 0.0) {
-                            Text(
+                            LoomText(
                                 text = String.format(
                                     "%.1f tok/s · %dms · %s",
                                     tokensPerSecond,
                                     timeToFirstTokenMs ?: 0L,
                                     engineLabel.orEmpty(),
                                 ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = LoomTheme.typography.labelSmall,
+                                color = LoomTheme.colors.onSurfaceVariant,
                             )
                         } else if (!engineLabel.isNullOrBlank()) {
-                            Text(
+                            LoomText(
                                 text = engineLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                style = LoomTheme.typography.labelSmall,
+                                color = LoomTheme.colors.primary,
                             )
                         }
                     }
@@ -643,12 +618,12 @@ private fun EditUserMessageDialog(
     onConfirm: (String) -> Unit,
 ) {
     var draft by remember(initialText) { mutableStateOf(initialText) }
-    AlertDialog(
+    LoomAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Edit Message & Regenerate") },
+        title = { LoomText("Edit Message & Regenerate", style = LoomTheme.typography.titleLarge) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                LoomOutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
                     minLines = 2,
@@ -657,25 +632,25 @@ private fun EditUserMessageDialog(
                         .fillMaxWidth()
                         .testTag("edit_user_message_input"),
                 )
-                Text(
+                LoomText(
                     text = "Replies from this turn onward will be replaced cleanly.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = LoomTheme.typography.bodySmall,
+                    color = LoomTheme.colors.onSurfaceVariant,
                 )
             }
         },
         confirmButton = {
-            Button(
+            LoomButton(
                 onClick = { onConfirm(draft) },
                 enabled = draft.isNotBlank(),
                 modifier = Modifier.testTag("confirm_edit_regenerate_button"),
             ) {
-                Text("Regenerate")
+                LoomText("Regenerate", style = LoomTheme.typography.labelLarge)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+            LoomTextButton(onClick = onDismiss) {
+                LoomText("Cancel", style = LoomTheme.typography.labelLarge)
             }
         },
     )
@@ -686,9 +661,9 @@ private fun FormattedAssistantContent(
     content: String,
     enableThinkingMode: Boolean,
     isStreamingRow: Boolean,
-    sweepMode: SweepAnimationMode,
+    enableSweep: Boolean,
     sweepDurationMs: Int,
-    sweepGradientSoftness: Float,
+    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
     val parsed = remember(content, enableThinkingMode) {
@@ -701,10 +676,10 @@ private fun FormattedAssistantContent(
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showThoughtPill) {
-            Surface(
+            LoomSurface(
                 onClick = { thoughtExpanded = !thoughtExpanded },
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = LoomTheme.colors.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -714,39 +689,39 @@ private fun FormattedAssistantContent(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Psychology,
+                            LoomIcon(
+                                imageVector = LoomIcons.Psychology,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = LoomTheme.colors.primary,
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
+                            LoomText(
                                 text = if (parsed.isThinkingInProgress && isStreamingRow) {
                                     "Thinking..."
                                 } else {
                                     "Thought Process"
                                 },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
+                                style = LoomTheme.typography.labelMedium,
+                                color = LoomTheme.colors.primary,
                             )
                         }
-                        Icon(
+                        LoomIcon(
                             imageVector = if (thoughtExpanded || autoOpenWhileThinking) {
-                                Icons.Default.ExpandLess
+                                LoomIcons.ExpandLess
                             } else {
-                                Icons.Default.ExpandMore
+                                LoomIcons.ExpandMore
                             },
                             contentDescription = "Toggle thought process",
                             modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = LoomTheme.colors.onSurfaceVariant,
                         )
                     }
                     AnimatedVisibility(visible = thoughtExpanded || autoOpenWhileThinking) {
-                        Text(
+                        LoomText(
                             text = parsed.thoughtProcess.orEmpty().ifEmpty { "..." },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = LoomTheme.typography.bodySmall,
+                            color = LoomTheme.colors.onSurfaceVariant,
                             modifier = Modifier.padding(top = 8.dp),
                         )
                     }
@@ -760,9 +735,9 @@ private fun FormattedAssistantContent(
                 RichMarkdownContent(
                     markdown = displayBody.ifEmpty { "..." },
                     isStreamingRow = isStreamingRow,
-                    sweepMode = sweepMode,
+                    enableSweep = enableSweep,
                     sweepDurationMs = sweepDurationMs,
-                    sweepGradientSoftness = sweepGradientSoftness,
+                    sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
                 )
             }
@@ -788,54 +763,56 @@ fun EmptyChatView(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier.widthIn(max = 500.dp),
         ) {
-            Surface(
+            LoomSurface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                color = LoomTheme.colors.primaryContainer.copy(alpha = 0.6f),
                 modifier = Modifier.size(64.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                    LoomIcon(
+                        imageVector = LoomIcons.AutoAwesome,
                         contentDescription = null,
                         modifier = Modifier.size(30.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        tint = LoomTheme.colors.onPrimaryContainer,
                     )
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
-            Text(
+            LoomText(
                 text = if (loadedModelName != null) "Ready on device" else "Private, offline AI",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = LoomTheme.typography.headlineMedium,
+                color = LoomTheme.colors.onSurface,
             )
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
+            LoomText(
                 text = if (loadedModelName != null) {
                     "$loadedModelName is active. Prompts stay 100% local."
                 } else if (hasModels) {
-                    "Pick a model and engine (LiteRT-LM GPU/CPU or llama.cpp) to begin."
+                    "Pick a model and engine (LiteRT-LM GPU or llama.cpp) to begin."
                 } else {
                     "Import a .litertlm or .gguf model from your device to get started."
                 },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LoomTheme.typography.bodyMedium,
+                color = LoomTheme.colors.onSurfaceVariant,
             )
             Spacer(modifier = Modifier.height(20.dp))
 
             if (loadedModelName == null) {
-                FilledTonalButton(
+                LoomFilledTonalButton(
                     onClick = onOpenModels,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("empty_select_model_button"),
+                    modifier = Modifier.testTag("empty_select_model_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Memory,
+                    LoomIcon(
+                        imageVector = LoomIcons.Memory,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
+                        tint = LoomTheme.colors.onSecondaryContainer,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (hasModels) "Choose & Load Model" else "Import Local Model")
+                    LoomText(
+                        text = if (hasModels) "Choose & Load Model" else "Import Local Model",
+                        style = LoomTheme.typography.labelLarge,
+                    )
                 }
             } else {
                 Row(
@@ -847,9 +824,9 @@ fun EmptyChatView(
                         "Draft a 3-point daily plan",
                         "Help me brainstorm a story world",
                     ).forEach { prompt ->
-                        AssistChip(
+                        LoomAssistChip(
                             onClick = { onStarterPrompt(prompt) },
-                            label = { Text(prompt, maxLines = 1) },
+                            label = { LoomText(prompt, style = LoomTheme.typography.labelLarge, maxLines = 1) },
                         )
                     }
                 }
@@ -876,10 +853,10 @@ fun ComposerBar(
             .imePadding()
             .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
-        Surface(
+        LoomSurface(
             shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 2.dp,
+            color = LoomTheme.colors.surfaceContainerHigh,
+            border = BorderStroke(1.dp, LoomTheme.colors.outlineVariant),
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 680.dp),
@@ -888,15 +865,15 @@ fun ComposerBar(
                 verticalAlignment = Alignment.Bottom,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             ) {
-                IconButton(
+                LoomIconButton(
                     onClick = onTriggerLoreUpdate,
                     enabled = !isGenerating && !isUpdatingLore,
                     modifier = Modifier.testTag("composer_lore_update_button"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Book,
+                    LoomIcon(
+                        imageVector = LoomIcons.Book,
                         contentDescription = "Update Lorebook now",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = LoomTheme.colors.onSurfaceVariant,
                     )
                 }
 
@@ -907,19 +884,19 @@ fun ComposerBar(
                         .padding(vertical = 10.dp, horizontal = 4.dp),
                 ) {
                     if (inputText.isEmpty()) {
-                        Text(
+                        LoomText(
                             text = "Message Loom (or /lore update)",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = LoomTheme.typography.bodyLarge,
+                            color = LoomTheme.colors.onSurfaceVariant,
                         )
                     }
                     BasicTextField(
                         value = inputText,
                         onValueChange = onInputChange,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
+                        textStyle = LoomTheme.typography.bodyLarge.copy(
+                            color = LoomTheme.colors.onSurface,
                         ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        cursorBrush = SolidColor(LoomTheme.colors.primary),
                         maxLines = 6,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -928,46 +905,46 @@ fun ComposerBar(
                 }
 
                 AnimatedVisibility(visible = isGenerating) {
-                    IconButton(
+                    LoomIconButton(
                         onClick = onStop,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .background(LoomTheme.colors.errorContainer)
                             .testTag("stop_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Stop,
+                        LoomIcon(
+                            imageVector = LoomIcons.Stop,
                             contentDescription = "Stop generating",
-                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            tint = LoomTheme.colors.onErrorContainer,
                         )
                     }
                 }
 
                 AnimatedVisibility(visible = !isGenerating) {
                     val canSend = inputText.isNotBlank()
-                    IconButton(
+                    LoomIconButton(
                         onClick = onSend,
                         enabled = canSend,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(
                                 if (canSend) {
-                                    MaterialTheme.colorScheme.primary
+                                    LoomTheme.colors.primary
                                 } else {
-                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                    LoomTheme.colors.surfaceContainerHighest
                                 }
                             )
                             .testTag("send_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
+                        LoomIcon(
+                            imageVector = LoomIcons.Send,
                             contentDescription = "Send message",
                             tint = if (canSend) {
-                                MaterialTheme.colorScheme.onPrimary
+                                LoomTheme.colors.onPrimary
                             } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                                LoomTheme.colors.onSurfaceVariant
                             },
                         )
                     }

@@ -10,9 +10,9 @@ import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.MessageRole
 import com.example.data.model.ModelRole
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,11 +20,49 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
+
+internal object BenchmarkPromptBuilder {
+    private val TOPIC_CHUNKS = listOf(
+        "Analyze how grouped-query attention reduces KV-cache memory pressure across multi-turn mobile sessions without losing key-value retrieval precision.",
+        "Explain the interaction between physical prefill batch size n_batch and L2-resident micro-batch size n_ubatch during matrix multiplication on ARM big cores.",
+        "Compare FP16 KV storage against Q8_0 quantized key-value tensors when scaling local context windows from 1024 tokens up to 8192 tokens on 8 GB phones.",
+        "Detail how tiled online softmax inside FlashAttention avoids materializing the quadratic N-squared score matrix during long-context prompt prefill.",
+        "Describe speculative draft-target verification where K candidate tokens from a compact model are evaluated in a single batched target forward pass.",
+        "Break down POSIX zero-copy mmap page fault behavior under Android memory pressure versus buffered allocation for quantized GGUF weight tensors.",
+        "Evaluate OpenCL shader disk caching and FP16 activation tradeoffs for on-device transformer execution on modern mobile GPUs.",
+        "Outline deterministic cache key invalidation strategies so incremental multi-turn prefix reuse stays strictly consistent across edited chat histories.",
+    )
+
+    fun buildSyntheticTurnPrompt(
+        turnIndex: Int,
+        targetTokens: Int,
+        previousAssistantReply: String?,
+    ): String {
+        val safeTargetTokens = targetTokens.coerceIn(32, 2048)
+        val targetChars = (safeTargetTokens * 4).coerceAtLeast(120)
+        return buildString(targetChars + 64) {
+            append("Turn ").append(turnIndex + 1).append(": ")
+            val priorAnchor = previousAssistantReply
+                ?.trim()
+                ?.lineSequence()
+                ?.firstOrNull { it.isNotBlank() }
+                ?.take(72)
+            if (!priorAnchor.isNullOrBlank()) {
+                append("Building directly on your point (\"").append(priorAnchor).append("\"), ")
+            }
+            var chunkIdx = turnIndex % TOPIC_CHUNKS.size
+            while (length < targetChars) {
+                if (isNotEmpty() && this[length - 1] != ' ') append(' ')
+                append(TOPIC_CHUNKS[chunkIdx % TOPIC_CHUNKS.size])
+                chunkIdx += 1
+            }
+            append(" Summarize the core mechanism clearly in concise technical prose.")
+        }
+    }
+}
 
 data class ActiveModelState(
     val loadedModel: ImportedModelEntity? = null,
@@ -77,15 +115,17 @@ class InferenceCoordinator(
     private var activeAdapter: LlmInferenceEngine? = null
 
     private val _telemetry = MutableStateFlow(
-        InferenceTelemetry(
-            appPssMb = TelemetryHelper.sampleRam(appContext).appPssMb,
-            systemAvailRamMb = TelemetryHelper.sampleRam(appContext).systemAvailableMb,
-        )
+        TelemetryHelper.sampleRam(appContext, fastRssOnly = true).let { ram ->
+            InferenceTelemetry(
+                appPssMb = ram.appPssMb,
+                systemAvailRamMb = ram.systemAvailableMb,
+            )
+        }
     )
     val telemetry: StateFlow<InferenceTelemetry> = _telemetry.asStateFlow()
 
     fun refreshRamTelemetry(engineLabelOverride: String? = null) {
-        val ram = TelemetryHelper.sampleRam(appContext)
+        val ram = TelemetryHelper.sampleRam(appContext, fastRssOnly = true)
         _telemetry.update { current ->
             current.copy(
                 appPssMb = ram.appPssMb,
@@ -113,11 +153,17 @@ class InferenceCoordinator(
         tuning: InferenceTuningConfig,
         explicitDraftModel: ImportedModelEntity? = null,
         hasExplicitDraftOverride: Boolean = false,
+        isBenchmarkRun: Boolean = false,
     ): EngineLoadResult {
+        val backendDisplay = if (model.preferredEngine == InferenceEngineType.LITERT_LM) {
+            HardwareBackend.GPU.displayName
+        } else {
+            HardwareBackend.CPU.displayName
+        }
         _modelState.update {
             it.copy(
                 isLoading = true,
-                loadingStatus = "Loading ${model.displayName} (${model.preferredEngine.displayName} · ${model.preferredBackend.displayName})...",
+                loadingStatus = "Loading ${model.displayName} (${model.preferredEngine.displayName} · $backendDisplay)...",
             )
         }
 
@@ -125,14 +171,17 @@ class InferenceCoordinator(
             category = TechnicalLogCategory.INFERENCE,
             tag = "Coordinator",
             message = "Loading ${model.displayName} (${model.preferredEngine.displayName})",
-            details = "PreferredBackend=${model.preferredBackend.name}, ContextLength=$contextLength, Speculative=${tuning.enableSpeculativeDecoding}",
+            details = "Backend=$backendDisplay, ContextLength=$contextLength, Speculative=${tuning.enableSpeculativeDecoding}, Benchmark=$isBenchmarkRun",
         )
 
         activeAdapter?.release()
         activeAdapter = null
 
         val targetAdapter: LlmInferenceEngine = when (model.preferredEngine) {
-            InferenceEngineType.LITERT_LM -> litertAdapter
+            InferenceEngineType.LITERT_LM -> {
+                litertAdapter.nextLoadIsBenchmark = isBenchmarkRun
+                litertAdapter
+            }
             InferenceEngineType.LLAMA_CPP -> llamaAdapter
         }
 
@@ -255,6 +304,11 @@ class InferenceCoordinator(
         return loadModel(activeChat, tuning.chatContextLength, tuning)
     }
 
+    /**
+     * Multi-turn realistic conversation benchmark: runs [config.turnCount] sequential turns
+     * within one persistent KV cache (no KV wipe between turns) using synthetic user prompts
+     * scaled to [config.averagePromptTokens] and genuine model assistant replies.
+     */
     suspend fun runBenchmark(
         config: BenchmarkRunConfig,
         baseTuning: InferenceTuningConfig,
@@ -263,19 +317,23 @@ class InferenceCoordinator(
         val targetModel = repository.getModelById(config.modelId)
             ?: return@withLock Result.failure(IllegalStateException("Selected benchmark model was not found."))
 
-        val baselinePssMb = TelemetryHelper.sampleRam(appContext).appPssMb
+        val safeTurns = config.turnCount.coerceIn(1, 12)
+        val safeAvgPromptTokens = config.averagePromptTokens.coerceIn(32, 2048)
+        val safeMaxReplyTokens = config.maxTokensPerTurn.coerceIn(64, 256)
+
+        val baselinePssMb = TelemetryHelper.sampleRam(appContext, fastRssOnly = true).appPssMb
         var peakPssMb = baselinePssMb
 
         _benchmarkProgress.value = BenchmarkProgressState(
             isRunning = true,
             phase = "Preparing memory...",
-            progressFraction = 0.05f,
+            progressFraction = 0.04f,
         )
 
         unloadActiveModelLocked()
-        val afterUnloadPss = TelemetryHelper.sampleRam(appContext).appPssMb
+        val afterUnloadPss = TelemetryHelper.sampleRam(appContext, fastRssOnly = true).appPssMb
         val cleanBaselinePss = minOf(baselinePssMb, afterUnloadPss)
-        peakPssMb = maxOf(cleanBaselinePss, TelemetryHelper.sampleRam(appContext).appPssMb)
+        peakPssMb = maxOf(cleanBaselinePss, afterUnloadPss)
 
         val draftModel = if (config.useSpeculativeDraft && config.engineType == InferenceEngineType.LLAMA_CPP) {
             repository.getActiveModelForRole(ModelRole.DRAFT)
@@ -283,9 +341,15 @@ class InferenceCoordinator(
             null
         }
 
+        val enforcedBackend = if (config.engineType == InferenceEngineType.LITERT_LM) {
+            HardwareBackend.GPU
+        } else {
+            HardwareBackend.CPU
+        }
+
         val benchModel = targetModel.copy(
             preferredEngine = config.engineType,
-            preferredBackend = config.backend,
+            preferredBackend = enforcedBackend,
         )
         val clampedBatch = config.clampedBatchSize()
         val clampedUbatch = config.clampedUbatchSize()
@@ -298,18 +362,18 @@ class InferenceCoordinator(
             batchSize = clampedBatch,
             ubatchSize = clampedUbatch,
             flashAttentionMode = config.flashAttentionMode,
-            enablePrefixCaching = false,
+            enablePrefixCaching = true,
             enableSpeculativeDecoding = draftModel != null,
             enableThinkingMode = false,
             enableBufferedStreaming = false,
             temperature = 0.2f,
-            maxGenerateTokens = if (config.useFixedTokenCount) config.targetTokens.coerceIn(32, 1024) else 512,
+            maxGenerateTokens = safeMaxReplyTokens,
         )
 
         _benchmarkProgress.value = BenchmarkProgressState(
             isRunning = true,
-            phase = "Loading ${targetModel.displayName}...",
-            progressFraction = 0.15f,
+            phase = "Loading ${targetModel.displayName} (nCtx=${config.contextLength})...",
+            progressFraction = 0.12f,
         )
 
         val loadRes = loadModelLocked(
@@ -318,6 +382,7 @@ class InferenceCoordinator(
             tuning = benchTuning,
             explicitDraftModel = draftModel,
             hasExplicitDraftOverride = true,
+            isBenchmarkRun = true,
         )
         if (loadRes is EngineLoadResult.Failure) {
             _benchmarkProgress.value = BenchmarkProgressState()
@@ -330,130 +395,110 @@ class InferenceCoordinator(
                 return@withLock Result.failure(IllegalStateException("Benchmark engine failed to remain active."))
             }
 
-        peakPssMb = maxOf(peakPssMb, TelemetryHelper.sampleRam(appContext).appPssMb)
-
-        val benchPrompt = buildString {
-            append("Write a structured technical overview of mobile LLM inference optimizations covering ")
-            append("quantized matrix multiplication, KV-cache memory bandwidth bottlenecks, prompt prefill batching, ")
-            append("micro-batching L2 cache locality, FlashAttention tiled softmax execution, and speculative verification. ")
-            append("Provide crisp explanations, bullet points, and quantitative intuition across paragraphs.")
-        }
+        peakPssMb = maxOf(peakPssMb, TelemetryHelper.sampleRam(appContext, fastRssOnly = true).appPssMb)
 
         val benchmarkStartMs = System.currentTimeMillis()
-        val durationCapMs = if (config.useFixedTokenCount) {
-            180_000L
-        } else {
-            config.durationSeconds.coerceIn(3, 60) * 1000L
-        }
+        val benchmarkConvId = -benchmarkStartMs
+        val benchHistory = mutableListOf<ChatTurn>()
+        val benchSystemPrompt = "Respond directly without tags. Be concise and technical."
 
         var firstTurnTtftMs = 0L
         var totalGeneratedTokens = 0
         var totalDecodeMs = 0L
-        var sumPrefillTps = 0.0
-        var prefillSamples = 0
+        var totalPrefillTokens = 0
+        var totalPrefillSec = 0.0
+        var lastReply: String? = null
 
         try {
-            var iteration = 0
-            while (!benchmarkCancelled) {
-                val now = System.currentTimeMillis()
-                val totalElapsed = now - benchmarkStartMs
-                if (!config.useFixedTokenCount && totalElapsed >= durationCapMs) break
-                if (config.useFixedTokenCount && totalGeneratedTokens >= config.targetTokens) break
+            for (turnIdx in 0 until safeTurns) {
+                if (benchmarkCancelled) break
 
-                iteration += 1
-                adapter.resetConversationCache()
-
+                val turnPrompt = BenchmarkPromptBuilder.buildSyntheticTurnPrompt(
+                    turnIndex = turnIdx,
+                    targetTokens = safeAvgPromptTokens,
+                    previousAssistantReply = lastReply,
+                )
                 val turnStartMs = System.currentTimeMillis()
                 var turnFirstTokenMs = 0L
                 var turnTokens = 0
+                val replyBuffer = StringBuilder()
 
-                _benchmarkProgress.update {
-                    it.copy(
-                        phase = if (iteration == 1) "Prefill & Decode..." else "Sustained Decode (Pass $iteration)...",
-                        elapsedMs = totalElapsed,
-                    )
-                }
+                _benchmarkProgress.value = BenchmarkProgressState(
+                    isRunning = true,
+                    phase = "Turn ${turnIdx + 1}/$safeTurns · Prefill (~$safeAvgPromptTokens tok)...",
+                    progressFraction = 0.15f + 0.85f * (turnIdx.toFloat() / safeTurns.toFloat()),
+                    elapsedMs = (turnStartMs - benchmarkStartMs).coerceAtLeast(1L),
+                    liveTokensGenerated = totalGeneratedTokens,
+                )
 
-                coroutineScope {
-                    val timerJob = if (!config.useFixedTokenCount) {
-                        launch {
-                            val remaining = (durationCapMs - (System.currentTimeMillis() - benchmarkStartMs)).coerceAtLeast(1L)
-                            delay(remaining)
-                            adapter.cancelGeneration()
-                        }
-                    } else {
-                        null
-                    }
-
-                    try {
-                        adapter.generateStream(
-                            history = emptyList(),
-                            userPrompt = if (iteration == 1) benchPrompt else "$benchPrompt (Variant $iteration)",
-                            systemInstruction = "Respond directly without tags. Be concise and technical.",
-                            tuning = benchTuning,
-                            conversationId = null,
-                            loreContext = "",
-                        ).collect { chunk ->
-                            if (chunk.isNotEmpty()) {
-                                val chunkNow = System.currentTimeMillis()
-                                if (turnFirstTokenMs == 0L) {
-                                    turnFirstTokenMs = chunkNow
-                                    val ttft = (chunkNow - turnStartMs).coerceAtLeast(1L)
-                                    if (firstTurnTtftMs == 0L) {
-                                        firstTurnTtftMs = ttft
-                                    }
-                                }
-                                turnTokens += 1
-                                val runningTotal = totalGeneratedTokens + turnTokens
-                                if (turnTokens % 6 == 0) {
-                                    peakPssMb = maxOf(peakPssMb, TelemetryHelper.sampleRam(appContext).appPssMb)
-                                    val elapsedSoFar = (chunkNow - benchmarkStartMs).coerceAtLeast(1L)
-                                    val turnDecodeElapsed = (chunkNow - turnFirstTokenMs).coerceAtLeast(1L)
-                                    val liveTps = if (turnTokens > 1) ((turnTokens - 1) / (turnDecodeElapsed / 1000.0)) else 0.0
-                                    val frac = if (config.useFixedTokenCount) {
-                                        0.2f + 0.8f * (runningTotal.toFloat() / config.targetTokens.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                    } else {
-                                        0.2f + 0.8f * (elapsedSoFar.toFloat() / durationCapMs.coerceAtLeast(1L)).coerceIn(0f, 1f)
-                                    }
-                                    _benchmarkProgress.value = BenchmarkProgressState(
-                                        isRunning = true,
-                                        phase = "Decoding @ %.1f tok/s".format(Locale.ROOT, liveTps),
-                                        progressFraction = frac,
-                                        elapsedMs = elapsedSoFar,
-                                        liveTokensGenerated = runningTotal,
-                                        liveDecodeTps = liveTps,
-                                    )
-                                }
-                                if (config.useFixedTokenCount && runningTotal >= config.targetTokens) {
-                                    adapter.cancelGeneration()
+                try {
+                    adapter.generateStream(
+                        history = benchHistory.toList(),
+                        userPrompt = turnPrompt,
+                        systemInstruction = benchSystemPrompt,
+                        tuning = benchTuning,
+                        conversationId = benchmarkConvId,
+                        loreContext = "",
+                    ).collect { chunk ->
+                        if (chunk.isNotEmpty()) {
+                            val now = System.currentTimeMillis()
+                            if (turnFirstTokenMs == 0L) {
+                                turnFirstTokenMs = now
+                                val ttft = (now - turnStartMs).coerceAtLeast(1L)
+                                if (firstTurnTtftMs == 0L) {
+                                    firstTurnTtftMs = ttft
                                 }
                             }
+                            replyBuffer.append(chunk)
+                            turnTokens += 1
                         }
-                    } catch (_: CancellationException) {
-                        // Cut cleanly at deadline or token target
-                    } finally {
-                        timerJob?.cancel()
                     }
+                } catch (_: CancellationException) {
+                    break
                 }
 
                 val turnEndMs = System.currentTimeMillis()
                 val nativeBench = adapter.consumeLastTurnBenchmark()
-                if (turnFirstTokenMs > 0L && turnTokens > 0) {
-                    totalDecodeMs += (turnEndMs - turnFirstTokenMs).coerceAtLeast(1L)
-                    totalGeneratedTokens += nativeBench?.decodeTokenCount?.takeIf { it > 0 && it >= turnTokens } ?: turnTokens
-                }
-                if (nativeBench != null && nativeBench.prefillTokensPerSecond > 0.0) {
-                    sumPrefillTps += nativeBench.prefillTokensPerSecond
-                    prefillSamples += 1
-                } else if (turnFirstTokenMs > turnStartMs) {
-                    val approxPrefillTokens = (benchPrompt.length / 4.0).coerceAtLeast(24.0)
-                    val approxPrefillSec = ((turnFirstTokenMs - turnStartMs).coerceAtLeast(1L)) / 1000.0
-                    sumPrefillTps += approxPrefillTokens / approxPrefillSec
-                    prefillSamples += 1
+
+                val turnDecoded = nativeBench?.decodeTokenCount?.takeIf { it > 0 && it >= turnTokens } ?: turnTokens
+                val turnDecodeElapsedMs = if (turnFirstTokenMs > 0L) (turnEndMs - turnFirstTokenMs).coerceAtLeast(1L) else 0L
+                if (turnDecoded > 0 && turnDecodeElapsedMs > 0L) {
+                    totalGeneratedTokens += turnDecoded
+                    totalDecodeMs += turnDecodeElapsedMs
                 }
 
-                peakPssMb = maxOf(peakPssMb, TelemetryHelper.sampleRam(appContext).appPssMb)
-                if (config.useFixedTokenCount || turnTokens == 0) break
+                val measuredPrefillTok = nativeBench?.prefillTokenCount?.takeIf { it > 0 }
+                    ?: (turnPrompt.length / 4).coerceAtLeast(16)
+                totalPrefillTokens += measuredPrefillTok
+                if (nativeBench != null && nativeBench.prefillTokensPerSecond > 0.0) {
+                    totalPrefillSec += measuredPrefillTok.toDouble() / nativeBench.prefillTokensPerSecond
+                } else if (turnFirstTokenMs > turnStartMs) {
+                    totalPrefillSec += ((turnFirstTokenMs - turnStartMs).coerceAtLeast(1L)) / 1000.0
+                }
+
+                val replyText = replyBuffer.toString().trim()
+                if (replyText.isNotEmpty()) {
+                    benchHistory.add(ChatTurn(MessageRole.USER, turnPrompt))
+                    benchHistory.add(ChatTurn(MessageRole.ASSISTANT, replyText))
+                    lastReply = replyText
+                }
+
+                // Sample lightweight VmRSS cleanly at turn boundaries (zero decode loop interference)
+                peakPssMb = maxOf(peakPssMb, TelemetryHelper.sampleRam(appContext, fastRssOnly = true).appPssMb)
+
+                val turnDecodeTps = if (turnDecoded > 1 && turnDecodeElapsedMs > 0L) {
+                    (turnDecoded - 1) / (turnDecodeElapsedMs / 1000.0)
+                } else {
+                    0.0
+                }
+                _benchmarkProgress.value = BenchmarkProgressState(
+                    isRunning = true,
+                    phase = "Turn ${turnIdx + 1}/$safeTurns done @ %.1f tok/s".format(Locale.ROOT, turnDecodeTps),
+                    progressFraction = 0.15f + 0.85f * ((turnIdx + 1).toFloat() / safeTurns.toFloat()),
+                    elapsedMs = (turnEndMs - benchmarkStartMs).coerceAtLeast(1L),
+                    liveTokensGenerated = totalGeneratedTokens,
+                    liveDecodeTps = turnDecodeTps,
+                )
             }
 
             if (benchmarkCancelled) {
@@ -466,7 +511,11 @@ class InferenceCoordinator(
             } else {
                 0.0
             }
-            val finalPrefillTps = if (prefillSamples > 0) sumPrefillTps / prefillSamples else 0.0
+            val finalPrefillTps = if (totalPrefillTokens > 0 && totalPrefillSec > 0.0) {
+                totalPrefillTokens.toDouble() / totalPrefillSec
+            } else {
+                0.0
+            }
             val detail = adapter.runtimeDetail?.let { " ($it)" }.orEmpty()
             val resolvedLabel = "${config.engineType.displayName}$detail · ${adapter.activeBackend.name}"
             val deltaRamMb = (peakPssMb - cleanBaselinePss).coerceAtLeast(0L)
@@ -477,6 +526,9 @@ class InferenceCoordinator(
                 modelName = targetModel.displayName,
                 engineLabel = resolvedLabel,
                 durationMs = totalElapsedMs,
+                turnCount = safeTurns,
+                averagePromptTokens = safeAvgPromptTokens,
+                totalPrefillTokens = totalPrefillTokens,
                 contextLength = config.contextLength,
                 batchSize = clampedBatch,
                 ubatchSize = clampedUbatch,
@@ -496,7 +548,7 @@ class InferenceCoordinator(
             TechnicalLogManager.info(
                 category = TechnicalLogCategory.INFERENCE,
                 tag = "Benchmark",
-                message = "${result.modelName}: decode=%.1f tok/s, prefill=%.1f tok/s, TTFT=%d ms, ΔRAM=+%d MB"
+                message = "${result.modelName} ($safeTurns turns · ~${safeAvgPromptTokens} tok): decode=%.1f tok/s, prefill=%.1f tok/s, TTFT=%d ms, ΔRAM=+%d MB"
                     .format(Locale.ROOT, result.decodeTokensPerSecond, result.prefillTokensPerSecond, result.timeToFirstTokenMs, result.deltaRamMb),
                 details = "Engine=${result.engineLabel}, nCtx=${result.contextLength}, batch=${result.batchSize}, ubatch=${result.ubatchSize}, flash=${result.flashAttentionMode.label}, threads=${result.cpuThreads}, halfKV=${result.halfKvCache}, spec=${result.speculativeUsed}",
             )
@@ -541,16 +593,14 @@ class InferenceCoordinator(
                         firstTokenMs = (nowMs - startMs).coerceAtLeast(1L)
                     }
                     tokenCount += 1
-                    if (tokenCount % 8 == 0) {
+                    // Pure arithmetic UI telemetry update every 12 tokens — zero Binder IPC during decode
+                    if (tokenCount % 12 == 0) {
                         val tps = computePureDecodeTps(tokenCount, firstTokenEpochMs, nowMs)
-                        val ram = TelemetryHelper.sampleRam(appContext)
                         _telemetry.update {
                             it.copy(
                                 tokensPerSecond = tps,
                                 timeToFirstTokenMs = firstTokenMs,
                                 totalTokens = tokenCount,
-                                appPssMb = ram.appPssMb,
-                                systemAvailRamMb = ram.systemAvailableMb,
                             )
                         }
                     }
@@ -570,7 +620,7 @@ class InferenceCoordinator(
                 if (_modelState.value.activeBackend != resolvedBackend || _modelState.value.runtimeDetail != detail) {
                     _modelState.update { it.copy(activeBackend = resolvedBackend, runtimeDetail = detail) }
                 }
-                val ram = TelemetryHelper.sampleRam(appContext)
+                val ram = TelemetryHelper.sampleRam(appContext, fastRssOnly = true)
                 _telemetry.update {
                     it.copy(
                         tokensPerSecond = finalTps,
@@ -607,13 +657,6 @@ class InferenceCoordinator(
         }
     }
 
-    /**
-     * Sequential Swap-Execute-Release Lorebook updater:
-     * 1. Unloads Chat model so zero double-residency RAM is used.
-     * 2. Loads the dedicated tiny Lorebook model at lean context (`lorebookContextLength`).
-     * 3. Applies the user's editable concise rules to extract durable `UPSERT` lines.
-     * 4. Releases the Lorebook model immediately so 0 MB remains pinned.
-     */
     suspend fun executeLorebookUpdate(
         conversationId: Long,
         tuning: InferenceTuningConfig,
@@ -667,7 +710,6 @@ class InferenceCoordinator(
                 maxTokens = 220,
             ).orEmpty()
         } finally {
-            // Immediately release the tiny Lorebook model to keep RAM footprint minimal
             unloadActiveModelLocked()
         }
 

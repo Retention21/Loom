@@ -26,7 +26,6 @@ import com.example.llm.BenchmarkProgressState
 import com.example.llm.ChatTurn
 import com.example.llm.EngineLoadResult
 import com.example.llm.InferenceCoordinator
-import com.example.llm.LiteRtGpuEnvironment
 import com.example.llm.LorebookEngineHelper
 import com.example.llm.ModelStorageHelper
 import com.example.llm.StreamPacerHelper
@@ -192,11 +191,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 ModelFormat.GGUF -> InferenceEngineType.LLAMA_CPP
             }
             val defaultBackend = when (defaultEngine) {
-                InferenceEngineType.LITERT_LM -> if (LiteRtGpuEnvironment.isEmulator()) {
-                    HardwareBackend.CPU
-                } else {
-                    HardwareBackend.GPU
-                }
+                InferenceEngineType.LITERT_LM -> HardwareBackend.GPU
                 InferenceEngineType.LLAMA_CPP -> HardwareBackend.CPU
             }
 
@@ -259,10 +254,9 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 coordinator.unloadActiveModel()
                 _snackbarEvents.tryEmit("Model unloaded so new engine/backend takes effect on load.")
             }
-            val safeBackend = if (engine == InferenceEngineType.LLAMA_CPP) {
-                HardwareBackend.CPU
-            } else {
-                backend
+            val safeBackend = when (engine) {
+                InferenceEngineType.LLAMA_CPP -> HardwareBackend.CPU
+                InferenceEngineType.LITERT_LM -> HardwareBackend.GPU
             }
             repository.updateEngineAndBackend(model.id, engine, safeBackend)
         }
@@ -494,6 +488,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 enabled = tuning.enableBufferedStreaming,
                 paceTokensPerSec = tuning.streamingPaceTokensPerSec,
                 isUnthrottled = tuning.isStreamingPaceUnthrottled,
+                requireWordBuffer = tuning.isSweepEffectivelyEnabled,
             )
             pacedStream.collect { visibleChunk ->
                 visibleStreamingBuffer.append(visibleChunk)

@@ -41,9 +41,12 @@ data class TechnicalLogEntry(
     val message: String,
     val details: String? = null,
 ) {
-    fun formatTime(): String {
-        val sdf = SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT)
-        return sdf.format(Date(timestampMs))
+    fun formatTime(): String = TIME_FORMAT.get()?.format(Date(timestampMs)).orEmpty()
+
+    companion object {
+        private val TIME_FORMAT = ThreadLocal.withInitial {
+            SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT)
+        }
     }
 
     fun toPlainString(): String = buildString {

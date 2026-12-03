@@ -13,11 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.CustomSeedColorPalette
+import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.SageMint40
 
 @Composable
@@ -48,9 +44,9 @@ fun ThemeColorPickerCard(
     val parsedDraft = CustomSeedColorPalette.parseHexColorOrNull(hexDraft)
     val isHexValid = parsedDraft != null
 
-    Surface(
+    LoomSurface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        color = LoomTheme.colors.surfaceContainerLow,
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -68,23 +64,23 @@ fun ThemeColorPickerCard(
                             .size(26.dp)
                             .clip(CircleShape)
                             .background(parsedDraft ?: activeColor)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                            .border(1.dp, LoomTheme.colors.outline, CircleShape)
                             .testTag("theme_hex_preview")
                     )
                     Spacer(modifier = Modifier.width(10.dp))
-                    Text(
+                    LoomText(
                         text = if (currentHex.isBlank()) "Default Sage" else CustomSeedColorPalette.formatHex(activeColor),
-                        style = MaterialTheme.typography.labelLarge,
+                        style = LoomTheme.typography.labelLarge,
                     )
                 }
                 if (currentHex.isNotBlank()) {
-                    TextButton(onClick = { onSelectHex("") }) {
-                        Text("Reset")
+                    LoomTextButton(onClick = { onSelectHex("") }) {
+                        LoomText("Reset", style = LoomTheme.typography.labelLarge, color = LoomTheme.colors.primary)
                     }
                 }
             }
 
-            OutlinedTextField(
+            LoomOutlinedTextField(
                 value = hexDraft,
                 onValueChange = { input ->
                     val normalized = input.uppercase().take(7)
@@ -93,12 +89,12 @@ fun ThemeColorPickerCard(
                         onSelectHex(CustomSeedColorPalette.formatHex(parsed))
                     }
                 },
-                label = { Text("Theme Seed Hex (#RRGGBB)") },
-                placeholder = { Text("#1D6B56") },
+                label = "Theme Seed Hex (#RRGGBB)",
+                placeholder = "#1D6B56",
                 singleLine = true,
                 isError = hexDraft.isNotBlank() && !isHexValid,
                 supportingText = if (hexDraft.isNotBlank() && !isHexValid) {
-                    { Text("Enter a 6-digit hex color like #3B6AE8") }
+                    "Enter a 6-digit hex color like #3B6AE8"
                 } else {
                     null
                 },

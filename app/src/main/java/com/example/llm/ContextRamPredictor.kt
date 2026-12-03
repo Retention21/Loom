@@ -58,11 +58,7 @@ object ContextRamPredictor {
         totalDeviceRamMb: Long,
         availableDeviceRamMb: Long,
     ): ContextRamEstimate {
-        val effectiveTokens = if (halfKvCache) {
-            (requestedContext / 2).coerceAtLeast(512)
-        } else {
-            requestedContext
-        }
+        val effectiveTokens = requestedContext.coerceAtLeast(256)
 
         val modelWeightMb = if (activeModelSizeBytes != null && activeModelSizeBytes > 0L) {
             (activeModelSizeBytes / (1024.0 * 1024.0)).roundToLong().coerceAtLeast(256L)
@@ -71,13 +67,14 @@ object ContextRamPredictor {
         }
 
         // Scale KV-cache rate gently with model size (1B ~= 0.08 MB/tok, 3-4B ~= 0.16 MB/tok, 7-8B ~= 0.28 MB/tok)
-        val kvMbPerToken = when {
+        val baseKvMbPerToken = when {
             modelWeightMb < 1400L -> 0.09
             modelWeightMb < 3200L -> 0.16
             else -> 0.28
         }
-        val kvCacheMb = (effectiveTokens * kvMbPerToken).roundToLong().coerceAtLeast(48L)
-        val scratchMb = 360L + ((requestedContext / 4096.0) * 64.0).roundToLong()
+        val effectiveKvMbPerToken = if (halfKvCache) baseKvMbPerToken * 0.52 else baseKvMbPerToken
+        val kvCacheMb = (effectiveTokens * effectiveKvMbPerToken).roundToLong().coerceAtLeast(48L)
+        val scratchMb = 360L + ((effectiveTokens / 4096.0) * 64.0).roundToLong()
         val totalPredicted = modelWeightMb + kvCacheMb + scratchMb
 
         val totalRatio = totalPredicted.toDouble() / totalDeviceRamMb.coerceAtLeast(2048L).toDouble()
@@ -94,7 +91,7 @@ object ContextRamPredictor {
         } else {
             "typical 3B-4B Q4 model (~${modelWeightMb} MB baseline)"
         }
-        val kvModeNote = if (halfKvCache) "Half KV / Q8_0 ($effectiveTokens eff. tokens)" else "FP16 KV ($effectiveTokens tokens)"
+        val kvModeNote = if (halfKvCache) "Q8_0 Half-KV ($effectiveTokens tokens)" else "FP16 KV ($effectiveTokens tokens)"
         val riskLabel = when (risk) {
             RamRiskLevel.LIGHT -> "Green (Light) — comfortable margin for background apps"
             RamRiskLevel.MID -> "Orange (Mid) — noticeable RAM pressure under multitasking"
@@ -106,7 +103,7 @@ object ContextRamPredictor {
             appendLine()
             appendLine("Breakdown:")
             appendLine("• Model weights: ~$modelWeightMb MB ($modelNote)")
-            appendLine("• KV Cache ($kvModeNote): ~$kvCacheMb MB (~${String.format("%.2f", kvMbPerToken)} MB/tok)")
+            appendLine("• KV Cache ($kvModeNote): ~$kvCacheMb MB (~${String.format("%.2f", effectiveKvMbPerToken)} MB/tok)")
             appendLine("• Compute scratch & app heap: ~$scratchMb MB")
             appendLine()
             append("Device memory: $availableDeviceRamMb MB free / $totalDeviceRamMb MB total RAM.")

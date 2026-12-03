@@ -13,7 +13,6 @@ import com.example.data.model.FlashAttentionMode
 import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.STREAM_PACE_MAX_VALUE
 import com.example.data.model.STREAM_PACE_MIN_TPS
-import com.example.data.model.SweepAnimationMode
 import com.example.llm.CpuTopologyHelper
 import com.example.llm.SocCapabilityDetector
 import com.example.ui.theme.ThemePreference
@@ -45,9 +44,9 @@ class TuningPreferencesStore(private val context: Context) {
         val ENABLE_THINKING_MODE = booleanPreferencesKey("enable_thinking_mode")
         val ENABLE_BUFFERED_STREAMING = booleanPreferencesKey("enable_buffered_streaming")
         val STREAMING_PACE_TPS = floatPreferencesKey("streaming_pace_tps")
-        val SWEEP_ANIMATION_MODE = stringPreferencesKey("sweep_animation_mode")
+        val ENABLE_SWEEP_ANIMATION = booleanPreferencesKey("enable_sweep_animation")
         val SWEEP_DURATION_MS = intPreferencesKey("sweep_duration_ms")
-        val SWEEP_GRADIENT_SOFTNESS = floatPreferencesKey("sweep_gradient_softness")
+        val SWEEP_BLUR_RADIUS_DP = floatPreferencesKey("sweep_blur_radius_dp")
         val SWEEP_INACTIVE_OPACITY = floatPreferencesKey("sweep_inactive_opacity")
         val SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
         val LOREBOOK_INTERVAL_N = intPreferencesKey("lorebook_interval_n")
@@ -73,16 +72,10 @@ class TuningPreferencesStore(private val context: Context) {
             runCatching { FlashAttentionMode.valueOf(it) }.getOrNull()
         } ?: FlashAttentionMode.AUTO
 
-        val sweepMode = prefs[Keys.SWEEP_ANIMATION_MODE]?.let {
-            runCatching { SweepAnimationMode.valueOf(it) }.getOrNull()
-        } ?: SweepAnimationMode.PERFORMANCE
-
         return InferenceTuningConfig(
             chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
             lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
             cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
-            litertAutoCpuThreads = true,
-            enableYnnpack = true,
             useMmap = true,
             enableKleidiai = prefs[Keys.ENABLE_KLEIDIAI] ?: defaultKleidiai(),
             halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
@@ -102,9 +95,9 @@ class TuningPreferencesStore(private val context: Context) {
             enableBufferedStreaming = prefs[Keys.ENABLE_BUFFERED_STREAMING] ?: false,
             streamingPaceTokensPerSec = (prefs[Keys.STREAMING_PACE_TPS] ?: 18f)
                 .coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE),
-            sweepAnimationMode = sweepMode,
-            sweepDurationMs = (prefs[Keys.SWEEP_DURATION_MS] ?: 240).coerceIn(80, 800),
-            sweepGradientSoftness = (prefs[Keys.SWEEP_GRADIENT_SOFTNESS] ?: 0.45f).coerceIn(0.1f, 0.95f),
+            enableSweepAnimation = prefs[Keys.ENABLE_SWEEP_ANIMATION] ?: true,
+            sweepDurationMs = (prefs[Keys.SWEEP_DURATION_MS] ?: 220).coerceIn(80, 600),
+            sweepBlurRadiusDp = (prefs[Keys.SWEEP_BLUR_RADIUS_DP] ?: 3.5f).coerceIn(0f, 8f),
             sweepInactiveOpacity = (prefs[Keys.SWEEP_INACTIVE_OPACITY] ?: 0.0f).coerceIn(0f, 0.6f),
             systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                 ?: "You are a concise, helpful, offline local assistant.",
@@ -147,9 +140,9 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.ENABLE_BUFFERED_STREAMING] = updated.enableBufferedStreaming
             prefs[Keys.STREAMING_PACE_TPS] = updated.streamingPaceTokensPerSec
                 .coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE)
-            prefs[Keys.SWEEP_ANIMATION_MODE] = updated.sweepAnimationMode.name
-            prefs[Keys.SWEEP_DURATION_MS] = updated.sweepDurationMs.coerceIn(80, 800)
-            prefs[Keys.SWEEP_GRADIENT_SOFTNESS] = updated.sweepGradientSoftness.coerceIn(0.1f, 0.95f)
+            prefs[Keys.ENABLE_SWEEP_ANIMATION] = updated.enableSweepAnimation
+            prefs[Keys.SWEEP_DURATION_MS] = updated.sweepDurationMs.coerceIn(80, 600)
+            prefs[Keys.SWEEP_BLUR_RADIUS_DP] = updated.sweepBlurRadiusDp.coerceIn(0f, 8f)
             prefs[Keys.SWEEP_INACTIVE_OPACITY] = updated.sweepInactiveOpacity.coerceIn(0f, 0.6f)
             prefs[Keys.SYSTEM_PROMPT] = updated.systemPrompt
             prefs[Keys.LOREBOOK_INTERVAL_N] = updated.lorebookAutoIntervalN

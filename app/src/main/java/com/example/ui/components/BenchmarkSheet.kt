@@ -6,35 +6,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,11 +35,11 @@ import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.ModelFormat
 import com.example.llm.BenchmarkProgressState
+import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.MonoCodeStyle
 import java.util.Locale
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BenchmarkSheet(
     models: List<ImportedModelEntity>,
@@ -76,8 +53,6 @@ fun BenchmarkSheet(
     onClearHistory: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
     val defaultModel = remember(models) {
         models.firstOrNull { it.isActiveForRole } ?: models.firstOrNull()
     }
@@ -86,13 +61,15 @@ fun BenchmarkSheet(
     }
     val selectedModel = models.firstOrNull { it.id == selectedModelId } ?: defaultModel
 
-    var durationSeconds by remember { mutableIntStateOf(10) }
-    var useFixedTokens by remember { mutableStateOf(false) }
+    var turnCount by remember { mutableIntStateOf(4) }
+    var averagePromptTokens by remember { mutableIntStateOf(256) }
     var selectedEngine by remember(selectedModel?.id) {
         mutableStateOf(selectedModel?.preferredEngine ?: InferenceEngineType.LLAMA_CPP)
     }
     var selectedBackend by remember(selectedModel?.id) {
-        mutableStateOf(selectedModel?.preferredBackend ?: HardwareBackend.CPU)
+        mutableStateOf(
+            if (selectedModel?.format == ModelFormat.LITERT_LM) HardwareBackend.GPU else HardwareBackend.CPU
+        )
     }
     var enableKleidiai by remember { mutableStateOf(tuning.enableKleidiai) }
     var contextLength by remember { mutableIntStateOf(tuning.chatContextLength.coerceIn(1024, 8192)) }
@@ -107,23 +84,23 @@ fun BenchmarkSheet(
     LaunchedEffect(selectedModel?.id) {
         if (selectedModel != null) {
             selectedEngine = selectedModel.preferredEngine
-            selectedBackend = if (selectedModel.format == ModelFormat.GGUF) {
-                HardwareBackend.CPU
+            selectedBackend = if (selectedModel.format == ModelFormat.LITERT_LM) {
+                HardwareBackend.GPU
             } else {
-                selectedModel.preferredBackend
+                HardwareBackend.CPU
             }
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!progress.isRunning) onDismiss() else Unit },
-        sheetState = sheetState,
+    LoomModalBottomSheet(
+        onDismissRequest = { if (!progress.isRunning) onDismiss() },
+        dismissEnabled = !progress.isRunning,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp)
+                .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -133,37 +110,37 @@ fun BenchmarkSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Outlined.Speed,
+                    LoomIcon(
+                        imageVector = LoomIcons.Speed,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = LoomTheme.colors.primary,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Benchmarking Suite", style = MaterialTheme.typography.titleLarge)
+                    LoomText("Benchmarking Suite", style = LoomTheme.typography.titleLarge)
                 }
-                IconButton(
+                LoomIconButton(
                     onClick = onDismiss,
                     enabled = !progress.isRunning,
                 ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close benchmarking suite")
+                    LoomIcon(LoomIcons.Close, contentDescription = "Close benchmarking suite")
                 }
             }
 
             if (selectedModel == null) {
-                Surface(
+                LoomSurface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = LoomTheme.colors.surfaceContainerLow,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
+                    LoomText(
                         text = "Import at least one .gguf or .litertlm model in Models & Engine before running a benchmark.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = LoomTheme.typography.bodyMedium,
+                        color = LoomTheme.colors.onSurfaceVariant,
                         modifier = Modifier.padding(16.dp),
                     )
                 }
             } else {
-                Text("Target Model", style = MaterialTheme.typography.labelLarge)
+                LoomText("Target Model", style = LoomTheme.typography.labelLarge)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -171,13 +148,14 @@ fun BenchmarkSheet(
                         .horizontalScroll(rememberScrollState()),
                 ) {
                     models.forEach { m ->
-                        FilterChip(
+                        LoomFilterChip(
                             selected = m.id == selectedModel.id,
                             enabled = !progress.isRunning,
                             onClick = { selectedModelId = m.id },
                             label = {
-                                Text(
+                                LoomText(
                                     text = m.displayName,
+                                    style = LoomTheme.typography.labelMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -186,65 +164,80 @@ fun BenchmarkSheet(
                     }
                 }
 
-                Text("Benchmark Duration / Workload", style = MaterialTheme.typography.labelLarge)
+                LoomText("Conversation Turns ($turnCount turns)", style = LoomTheme.typography.labelLarge)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                 ) {
-                    listOf(5, 10, 20, 30).forEach { sec ->
-                        FilterChip(
-                            selected = !useFixedTokens && durationSeconds == sec,
+                    listOf(2, 4, 6, 8).forEach { turns ->
+                        LoomFilterChip(
+                            selected = turnCount == turns,
                             enabled = !progress.isRunning,
-                            onClick = {
-                                useFixedTokens = false
-                                durationSeconds = sec
-                            },
-                            label = { Text("${sec}s") },
-                            modifier = Modifier.testTag("bench_duration_${sec}s"),
+                            onClick = { turnCount = turns },
+                            label = { LoomText("$turns Turns", style = LoomTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("bench_turns_$turns"),
                         )
                     }
-                    FilterChip(
-                        selected = useFixedTokens,
-                        enabled = !progress.isRunning,
-                        onClick = { useFixedTokens = true },
-                        label = { Text("128 Tokens") },
-                        modifier = Modifier.testTag("bench_duration_128tok"),
-                    )
                 }
 
-                HorizontalDivider()
+                LoomText("Avg Prompt Length (~$averagePromptTokens tokens/turn)", style = LoomTheme.typography.labelLarge)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    listOf(64, 256, 512, 1024).forEach { len ->
+                        val chipEnabled = !progress.isRunning && len < contextLength
+                        LoomFilterChip(
+                            selected = averagePromptTokens == len,
+                            enabled = chipEnabled,
+                            onClick = { averagePromptTokens = len },
+                            label = { LoomText("~$len tok", style = LoomTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("bench_prompt_$len"),
+                        )
+                    }
+                }
 
-                Text("Runtime & Hardware Variables", style = MaterialTheme.typography.titleSmall)
+                LoomHorizontalDivider()
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
+                LoomText("Runtime & Hardware Variables", style = LoomTheme.typography.titleSmall)
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
+                    LoomFilterChip(
                         selected = selectedEngine == InferenceEngineType.LITERT_LM,
                         enabled = !progress.isRunning && selectedModel.format == ModelFormat.LITERT_LM,
-                        onClick = { selectedEngine = InferenceEngineType.LITERT_LM },
-                        label = { Text("LiteRT-LM") },
+                        onClick = {
+                            selectedEngine = InferenceEngineType.LITERT_LM
+                            selectedBackend = HardwareBackend.GPU
+                        },
+                        label = { LoomText("LiteRT-LM", style = LoomTheme.typography.labelMedium) },
                     )
-                    FilterChip(
+                    LoomFilterChip(
                         selected = selectedEngine == InferenceEngineType.LLAMA_CPP,
                         enabled = !progress.isRunning && selectedModel.format == ModelFormat.GGUF,
                         onClick = {
                             selectedEngine = InferenceEngineType.LLAMA_CPP
                             selectedBackend = HardwareBackend.CPU
                         },
-                        label = { Text("llama.cpp") },
+                        label = { LoomText("llama.cpp", style = LoomTheme.typography.labelMedium) },
                     )
-                    FilterChip(
+                    LoomFilterChip(
                         selected = selectedBackend == HardwareBackend.GPU,
                         enabled = !progress.isRunning && selectedEngine == InferenceEngineType.LITERT_LM,
                         onClick = { selectedBackend = HardwareBackend.GPU },
-                        label = { Text("GPU") },
+                        label = { LoomText("GPU (OpenCL)", style = LoomTheme.typography.labelMedium) },
                     )
-                    FilterChip(
+                    LoomFilterChip(
                         selected = selectedBackend == HardwareBackend.CPU,
-                        enabled = !progress.isRunning,
+                        enabled = !progress.isRunning && selectedEngine == InferenceEngineType.LLAMA_CPP,
                         onClick = { selectedBackend = HardwareBackend.CPU },
-                        label = { Text("CPU") },
+                        label = { LoomText("CPU", style = LoomTheme.typography.labelMedium) },
                     )
                 }
 
@@ -255,63 +248,63 @@ fun BenchmarkSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("KleidiAI Micro-Kernels", style = MaterialTheme.typography.bodyMedium)
-                            Text(
+                            LoomText("KleidiAI Micro-Kernels", style = LoomTheme.typography.bodyMedium)
+                            LoomText(
                                 text = if (enableKleidiai) "KleidiAI NDK active" else "Standard NEON path",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = LoomTheme.typography.labelSmall,
+                                color = LoomTheme.colors.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        LoomSwitch(
                             checked = enableKleidiai,
                             enabled = !progress.isRunning,
                             onCheckedChange = { enableKleidiai = it },
                         )
                     }
 
-                    Text("Prefill Batch Size (batch = $batchSize)", style = MaterialTheme.typography.labelLarge)
+                    LoomText("Prefill Batch Size (batch = $batchSize)", style = LoomTheme.typography.labelLarge)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     ) {
                         listOf(128, 256, 512, 1024).forEach { b ->
-                            FilterChip(
+                            LoomFilterChip(
                                 selected = batchSize == b,
                                 enabled = !progress.isRunning && b <= contextLength,
                                 onClick = {
                                     batchSize = b
                                     if (ubatchSize > b) ubatchSize = b
                                 },
-                                label = { Text("$b") },
+                                label = { LoomText("$b", style = LoomTheme.typography.labelMedium) },
                                 modifier = Modifier.testTag("bench_batch_$b"),
                             )
                         }
                     }
 
-                    Text("Compute Micro-Batch (ubatch = $ubatchSize)", style = MaterialTheme.typography.labelLarge)
+                    LoomText("Compute Micro-Batch (ubatch = $ubatchSize)", style = LoomTheme.typography.labelLarge)
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                     ) {
                         listOf(64, 128, 256, 512).forEach { ub ->
-                            FilterChip(
+                            LoomFilterChip(
                                 selected = ubatchSize == ub,
                                 enabled = !progress.isRunning && ub <= batchSize,
                                 onClick = { ubatchSize = ub },
-                                label = { Text("$ub") },
+                                label = { LoomText("$ub", style = LoomTheme.typography.labelMedium) },
                                 modifier = Modifier.testTag("bench_ubatch_$ub"),
                             )
                         }
                     }
 
-                    Text("FlashAttention", style = MaterialTheme.typography.labelLarge)
+                    LoomText("FlashAttention", style = LoomTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FlashAttentionMode.entries.forEach { mode ->
-                            FilterChip(
+                            LoomFilterChip(
                                 selected = flashAttention == mode,
                                 enabled = !progress.isRunning,
                                 onClick = { flashAttention = mode },
-                                label = { Text(mode.label) },
+                                label = { LoomText(mode.label, style = LoomTheme.typography.labelMedium) },
                             )
                         }
                     }
@@ -323,31 +316,31 @@ fun BenchmarkSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Speculative Draft Decode", style = MaterialTheme.typography.bodyMedium)
-                            Text(
+                            LoomText("Speculative Draft Decode", style = LoomTheme.typography.bodyMedium)
+                            LoomText(
                                 text = if (canSpeculate) {
                                     "Pair with ${draftModel!!.displayName}"
                                 } else {
                                     "Assign a GGUF Draft Model in Models tab to test"
                                 },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = LoomTheme.typography.labelSmall,
+                                color = LoomTheme.colors.onSurfaceVariant,
                             )
                         }
-                        Switch(
+                        LoomSwitch(
                             checked = useSpeculativeDraft && canSpeculate,
                             enabled = !progress.isRunning && canSpeculate,
                             onCheckedChange = { useSpeculativeDraft = it },
                         )
                     }
-                } else if (selectedBackend == HardwareBackend.GPU) {
+                } else {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Force FP16 GPU Activations", style = MaterialTheme.typography.bodyMedium)
-                        Switch(
+                        LoomText("Force FP16 GPU Activations", style = LoomTheme.typography.bodyMedium)
+                        LoomSwitch(
                             checked = useFp16Activations,
                             enabled = !progress.isRunning,
                             onCheckedChange = { useFp16Activations = it },
@@ -355,21 +348,22 @@ fun BenchmarkSheet(
                     }
                 }
 
-                Text("Context Size ($contextLength tokens)", style = MaterialTheme.typography.labelLarge)
+                LoomText("Context Size ($contextLength tokens)", style = LoomTheme.typography.labelLarge)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                 ) {
                     listOf(1024, 2048, 4096, 8192).forEach { ctx ->
-                        FilterChip(
+                        LoomFilterChip(
                             selected = contextLength == ctx,
                             enabled = !progress.isRunning,
                             onClick = {
                                 contextLength = ctx
                                 if (batchSize > ctx) batchSize = ctx
                                 if (ubatchSize > batchSize) ubatchSize = batchSize
+                                if (averagePromptTokens >= ctx) averagePromptTokens = 512
                             },
-                            label = { Text("${ctx / 1024}K") },
+                            label = { LoomText("${ctx / 1024}K", style = LoomTheme.typography.labelMedium) },
                         )
                     }
                 }
@@ -379,31 +373,35 @@ fun BenchmarkSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Half KV Cache (Q8_0 / 50% KV)", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Switch(
+                    LoomText(
+                        text = "Half KV Cache (Q8_0 / 50% KV)",
+                        style = LoomTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LoomSwitch(
                         checked = halfKvCache,
                         enabled = !progress.isRunning,
                         onCheckedChange = { halfKvCache = it },
                     )
                 }
 
-                Column {
-                    Text("CPU Threads: $cpuThreads", style = MaterialTheme.typography.labelLarge)
-                    Slider(
-                        value = cpuThreads.toFloat(),
-                        enabled = !progress.isRunning,
-                        onValueChange = { cpuThreads = it.roundToInt().coerceIn(1, 8) },
-                        valueRange = 1f..8f,
-                        steps = 6,
-                    )
+                if (selectedEngine == InferenceEngineType.LLAMA_CPP) {
+                    Column {
+                        LoomText("CPU Threads: $cpuThreads", style = LoomTheme.typography.labelLarge)
+                        LoomSlider(
+                            value = cpuThreads.toFloat(),
+                            enabled = !progress.isRunning,
+                            onValueChange = { cpuThreads = it.roundToInt().coerceIn(1, 8) },
+                            valueRange = 1f..8f,
+                            steps = 6,
+                        )
+                    }
                 }
 
                 if (progress.isRunning) {
-                    Surface(
+                    LoomSurface(
                         shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        color = LoomTheme.colors.primaryContainer.copy(alpha = 0.45f),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(
@@ -415,45 +413,43 @@ fun BenchmarkSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
+                                LoomText(
                                     text = progress.phase,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    style = LoomTheme.typography.labelLarge,
+                                    color = LoomTheme.colors.primary,
                                 )
-                                Text(
+                                LoomText(
                                     text = "${progress.liveTokensGenerated} tok · ${progress.elapsedMs / 1000}s",
                                     style = MonoCodeStyle,
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { progress.progressFraction.coerceIn(0f, 1f) },
+                            LoomLinearProgressIndicator(
+                                progress = progress.progressFraction,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Button(
+                            LoomButton(
                                 onClick = onCancelBenchmark,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
+                                containerColor = LoomTheme.colors.error,
+                                contentColor = LoomTheme.colors.onError,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("cancel_benchmark_button"),
                             ) {
-                                Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                LoomIcon(LoomIcons.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Stop Benchmark")
+                                LoomText("Stop Benchmark", style = LoomTheme.typography.labelLarge)
                             }
                         }
                     }
                 } else {
-                    Button(
+                    LoomButton(
                         onClick = {
                             onStartBenchmark(
                                 BenchmarkRunConfig(
                                     modelId = selectedModel.id,
-                                    durationSeconds = durationSeconds,
-                                    useFixedTokenCount = useFixedTokens,
-                                    targetTokens = 128,
+                                    turnCount = turnCount,
+                                    averagePromptTokens = averagePromptTokens,
+                                    maxTokensPerTurn = 128,
                                     engineType = selectedEngine,
                                     backend = selectedBackend,
                                     enableKleidiai = enableKleidiai,
@@ -473,38 +469,37 @@ fun BenchmarkSheet(
                             .fillMaxWidth()
                             .testTag("start_benchmark_button"),
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        LoomIcon(LoomIcons.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            if (useFixedTokens) {
-                                "Run Benchmark (128 Tokens)"
-                            } else {
-                                "Run Benchmark (${durationSeconds}s)"
-                            }
+                        LoomText(
+                            text = "Run Multi-Turn Benchmark ($turnCount turns · ~$averagePromptTokens tok)",
+                            style = LoomTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
 
             if (results.isNotEmpty()) {
-                HorizontalDivider()
+                LoomHorizontalDivider()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
+                    LoomText(
                         text = "Comparison History (${results.size})",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = LoomTheme.typography.titleSmall,
                     )
-                    TextButton(onClick = onClearHistory) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
+                    LoomTextButton(onClick = onClearHistory) {
+                        LoomIcon(
+                            LoomIcons.DeleteOutline,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Clear")
+                        LoomText("Clear", style = LoomTheme.typography.labelLarge)
                     }
                 }
 
@@ -524,12 +519,12 @@ private fun BenchmarkResultCard(
     result: BenchmarkResult,
     isLatest: Boolean,
 ) {
-    Surface(
+    LoomSurface(
         shape = RoundedCornerShape(16.dp),
         color = if (isLatest) {
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+            LoomTheme.colors.primaryContainer.copy(alpha = 0.35f)
         } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
+            LoomTheme.colors.surfaceContainerLow
         },
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -543,23 +538,23 @@ private fun BenchmarkResultCard(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    LoomText(
                         text = result.modelName,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = LoomTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    LoomText(
                         text = result.engineLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.primary,
                     )
                 }
-                Text(
-                    text = "${result.durationMs / 1000.0}s · ${result.totalTokensGenerated} tok",
+                LoomText(
+                    text = "${String.format(Locale.ROOT, "%.1f", result.durationMs / 1000.0)}s · ${result.turnCount}T",
                     style = MonoCodeStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = LoomTheme.colors.onSurfaceVariant,
                 )
             }
 
@@ -589,10 +584,10 @@ private fun BenchmarkResultCard(
                 )
             }
 
-            Text(
-                text = "nCtx=${result.contextLength} · batch=${result.batchSize} · ubatch=${result.ubatchSize} · Flash=${result.flashAttentionMode.label} · ${result.cpuThreads}T · halfKV=${result.halfKvCache} · spec=${result.speculativeUsed}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            LoomText(
+                text = "turns=${result.turnCount} (~${result.averagePromptTokens} tok, ${result.totalPrefillTokens} prefill / ${result.totalTokensGenerated} gen) · nCtx=${result.contextLength} · batch=${result.batchSize} · ubatch=${result.ubatchSize} · Flash=${result.flashAttentionMode.label} · ${result.cpuThreads}T · halfKV=${result.halfKvCache} · spec=${result.speculativeUsed}",
+                style = LoomTheme.typography.labelSmall,
+                color = LoomTheme.colors.onSurfaceVariant,
             )
         }
     }
@@ -604,20 +599,20 @@ private fun BenchmarkMetricTile(
     value: String,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
+    LoomSurface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f),
+        color = LoomTheme.colors.surfaceContainerHigh.copy(alpha = 0.7f),
         modifier = modifier,
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
         ) {
-            Text(
+            LoomText(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LoomTheme.typography.labelSmall,
+                color = LoomTheme.colors.onSurfaceVariant,
             )
-            Text(
+            LoomText(
                 text = value,
                 style = MonoCodeStyle,
                 maxLines = 1,

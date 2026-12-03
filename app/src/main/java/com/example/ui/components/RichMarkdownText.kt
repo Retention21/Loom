@@ -1,10 +1,16 @@
 package com.example.ui.components
 
+import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,69 +19,72 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.model.SweepAnimationMode
+import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.util.MarkdownAnnotator
 import com.example.util.MarkdownBlock
 import com.example.util.MarkdownBlockParser
 
-private fun lerpFloat(start: Float, stop: Float, fraction: Float): Float =
-    start + (stop - start) * fraction
-
-private data class WordSpanRange(
-    val start: Int,
-    val end: Int,
+private data class LineWordSlices(
+    val globalStartIndex: Int,
+    val words: List<AnnotatedString>,
 )
 
-private fun extractWordSpans(text: String): List<WordSpanRange> {
-    if (text.isEmpty()) return emptyList()
-    val list = mutableListOf<WordSpanRange>()
-    var i = 0
-    val len = text.length
-    while (i < len) {
-        while (i < len && text[i].isWhitespace()) i++
-        if (i >= len) break
-        val start = i
-        while (i < len && !text[i].isWhitespace()) i++
-        list.add(WordSpanRange(start, i))
+private fun sliceAnnotatedIntoLinesAndWords(annotated: AnnotatedString): List<LineWordSlices> {
+    val raw = annotated.text
+    if (raw.isEmpty()) return emptyList()
+    val result = mutableListOf<LineWordSlices>()
+    var globalWordIdx = 0
+    var lineStart = 0
+    val len = raw.length
+    while (lineStart <= len) {
+        val nextNl = raw.indexOf('\n', lineStart)
+        val lineEnd = if (nextNl == -1) len else nextNl
+        val words = mutableListOf<AnnotatedString>()
+        var i = lineStart
+        while (i < lineEnd) {
+            val tokenStart = i
+            while (i < lineEnd && !raw[i].isWhitespace()) i++
+            while (i < lineEnd && raw[i].isWhitespace()) i++
+            if (i > tokenStart) {
+                words.add(annotated.subSequence(tokenStart, i))
+            }
+        }
+        result.add(LineWordSlices(globalStartIndex = globalWordIdx, words = words))
+        globalWordIdx += words.size
+        if (nextNl == -1) break
+        lineStart = nextNl + 1
     }
-    return list
+    return result
 }
 
 @Composable
 fun RichMarkdownContent(
     markdown: String,
     isStreamingRow: Boolean,
-    sweepMode: SweepAnimationMode,
+    enableSweep: Boolean,
     sweepDurationMs: Int,
-    sweepGradientSoftness: Float,
+    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
     val blocks = remember(markdown) {
@@ -83,15 +92,14 @@ fun RichMarkdownContent(
     }
 
     if (blocks.isEmpty()) {
-        Text(
+        LoomText(
             text = "...",
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = LoomTheme.typography.bodyLarge,
+            color = LoomTheme.colors.onSurfaceVariant,
         )
         return
     }
 
-    val settledCount = if (isStreamingRow) (blocks.size - 1).coerceAtLeast(0) else blocks.size
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (idx in blocks.indices) {
             val block = blocks[idx]
@@ -99,13 +107,12 @@ fun RichMarkdownContent(
             MarkdownBlockItem(
                 block = block,
                 isTrailingActive = isTrailingActive,
-                sweepMode = sweepMode,
+                enableSweep = enableSweep,
                 sweepDurationMs = sweepDurationMs,
-                sweepGradientSoftness = sweepGradientSoftness,
+                sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
             )
         }
-        if (settledCount < 0) Unit
     }
 }
 
@@ -113,33 +120,33 @@ fun RichMarkdownContent(
 private fun MarkdownBlockItem(
     block: MarkdownBlock,
     isTrailingActive: Boolean,
-    sweepMode: SweepAnimationMode,
+    enableSweep: Boolean,
     sweepDurationMs: Int,
-    sweepGradientSoftness: Float,
+    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
-    val inlineCodeBg = MaterialTheme.colorScheme.surfaceContainerHighest
-    val linkColor = MaterialTheme.colorScheme.primary
-    val onSurface = MaterialTheme.colorScheme.onSurface
-    val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val inlineCodeBg = LoomTheme.colors.surfaceContainerHighest
+    val linkColor = LoomTheme.colors.primary
+    val onSurface = LoomTheme.colors.onSurface
+    val onSurfaceVariant = LoomTheme.colors.onSurfaceVariant
 
     when (block) {
         is MarkdownBlock.CodeFence -> {
-            Surface(
+            LoomSurface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = LoomTheme.colors.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     if (block.language.isNotBlank() && block.language.length <= 20) {
-                        Text(
+                        LoomText(
                             text = block.language,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                     }
-                    Text(
+                    LoomText(
                         text = block.code.trimEnd(),
                         style = MonoCodeStyle,
                         color = onSurface,
@@ -150,17 +157,17 @@ private fun MarkdownBlockItem(
         }
 
         MarkdownBlock.HorizontalRule -> {
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant,
+            LoomHorizontalDivider(
+                color = LoomTheme.colors.outlineVariant,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
         }
 
         is MarkdownBlock.Heading -> {
             val headingStyle = when (block.level) {
-                1 -> MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                2 -> MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                else -> MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                1 -> LoomTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                2 -> LoomTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                else -> LoomTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             }
             val annotated = remember(block.rawText, inlineCodeBg, linkColor) {
                 MarkdownAnnotator.toAnnotatedString(block.rawText, inlineCodeBg, linkColor)
@@ -169,10 +176,9 @@ private fun MarkdownBlockItem(
                 annotated = annotated,
                 style = headingStyle,
                 color = onSurface,
-                enableSweep = isTrailingActive && sweepMode != SweepAnimationMode.OFF,
-                sweepMode = sweepMode,
+                enableSweep = isTrailingActive && enableSweep,
                 sweepDurationMs = sweepDurationMs,
-                sweepGradientSoftness = sweepGradientSoftness,
+                sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
             )
         }
@@ -186,7 +192,7 @@ private fun MarkdownBlockItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f))
+                    .background(LoomTheme.colors.surfaceContainerLow.copy(alpha = 0.65f))
                     .padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
                 Box(
@@ -194,17 +200,16 @@ private fun MarkdownBlockItem(
                         .width(3.dp)
                         .height(20.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.primary)
+                        .background(LoomTheme.colors.primary)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 SweepRevealText(
                     annotated = annotated,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
+                    style = LoomTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                     color = onSurfaceVariant,
-                    enableSweep = isTrailingActive && sweepMode != SweepAnimationMode.OFF,
-                    sweepMode = sweepMode,
+                    enableSweep = isTrailingActive && enableSweep,
                     sweepDurationMs = sweepDurationMs,
-                    sweepGradientSoftness = sweepGradientSoftness,
+                    sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
                 )
             }
@@ -217,20 +222,19 @@ private fun MarkdownBlockItem(
                         MarkdownAnnotator.toAnnotatedString(item, inlineCodeBg, linkColor)
                     }
                     Row(verticalAlignment = Alignment.Top) {
-                        Text(
+                        LoomText(
                             text = "•",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
+                            style = LoomTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                            color = LoomTheme.colors.primary,
                             modifier = Modifier.padding(end = 8.dp),
                         )
                         SweepRevealText(
                             annotated = annotated,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = LoomTheme.typography.bodyLarge,
                             color = onSurface,
-                            enableSweep = isTrailingActive && idx == block.items.lastIndex && sweepMode != SweepAnimationMode.OFF,
-                            sweepMode = sweepMode,
+                            enableSweep = isTrailingActive && idx == block.items.lastIndex && enableSweep,
                             sweepDurationMs = sweepDurationMs,
-                            sweepGradientSoftness = sweepGradientSoftness,
+                            sweepBlurRadiusDp = sweepBlurRadiusDp,
                             sweepInactiveOpacity = sweepInactiveOpacity,
                             modifier = Modifier.weight(1f),
                         )
@@ -246,20 +250,19 @@ private fun MarkdownBlockItem(
                         MarkdownAnnotator.toAnnotatedString(item, inlineCodeBg, linkColor)
                     }
                     Row(verticalAlignment = Alignment.Top) {
-                        Text(
+                        LoomText(
                             text = marker,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary,
+                            style = LoomTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = LoomTheme.colors.primary,
                             modifier = Modifier.padding(end = 8.dp),
                         )
                         SweepRevealText(
                             annotated = annotated,
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = LoomTheme.typography.bodyLarge,
                             color = onSurface,
-                            enableSweep = isTrailingActive && idx == block.items.lastIndex && sweepMode != SweepAnimationMode.OFF,
-                            sweepMode = sweepMode,
+                            enableSweep = isTrailingActive && idx == block.items.lastIndex && enableSweep,
                             sweepDurationMs = sweepDurationMs,
-                            sweepGradientSoftness = sweepGradientSoftness,
+                            sweepBlurRadiusDp = sweepBlurRadiusDp,
                             sweepInactiveOpacity = sweepInactiveOpacity,
                             modifier = Modifier.weight(1f),
                         )
@@ -274,12 +277,11 @@ private fun MarkdownBlockItem(
             }
             SweepRevealText(
                 annotated = annotated,
-                style = MaterialTheme.typography.bodyLarge,
+                style = LoomTheme.typography.bodyLarge,
                 color = onSurface,
-                enableSweep = isTrailingActive && sweepMode != SweepAnimationMode.OFF,
-                sweepMode = sweepMode,
+                enableSweep = isTrailingActive && enableSweep,
                 sweepDurationMs = sweepDurationMs,
-                sweepGradientSoftness = sweepGradientSoftness,
+                sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
             )
         }
@@ -287,167 +289,109 @@ private fun MarkdownBlockItem(
 }
 
 /**
- * Dual-mode word reveal animation:
- * - OFF: static text render
- * - PERFORMANCE: fast word-alpha stepping strictly on active trailing block, zero Brush shaders
- * - QUALITY: true left-to-right horizontal gradient opacity sweep per word using TextLayoutResult geometry
+ * Lightweight GPU-accelerated word blur sweep:
+ * - Settled blocks and unthrottled mode render a single static [BasicText] (zero allocation).
+ * - Active trailing word slices animate strictly inside [Modifier.graphicsLayer] via [Animatable]
+ *   alpha + API 31+ GPU [BlurEffect], causing zero recompositions and zero relayouts per frame.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SweepRevealText(
     annotated: AnnotatedString,
     style: TextStyle,
     color: Color,
     enableSweep: Boolean,
-    sweepMode: SweepAnimationMode,
     sweepDurationMs: Int,
-    sweepGradientSoftness: Float,
+    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
     modifier: Modifier = Modifier,
 ) {
-    if (!enableSweep || sweepMode == SweepAnimationMode.OFF || annotated.text.isBlank()) {
-        Text(
+    val mergedStyle = remember(style, color) { style.copy(color = color) }
+    if (!enableSweep || annotated.text.isBlank()) {
+        BasicText(
             text = annotated,
-            style = style,
-            color = color,
+            style = mergedStyle,
             modifier = modifier,
         )
         return
     }
 
-    val wordSpans = remember(annotated.text) { extractWordSpans(annotated.text) }
-    val wordStartTimes = remember { mutableStateListOf<Long>() }
-    var frameNowMs by remember { mutableLongStateOf(0L) }
-    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-
-    val effectiveDuration = if (sweepMode == SweepAnimationMode.PERFORMANCE) {
-        110L
-    } else {
-        sweepDurationMs.coerceIn(80, 800).toLong()
+    val lines = remember(annotated) { sliceAnnotatedIntoLinesAndWords(annotated) }
+    val totalWords = remember(lines) { lines.sumOf { it.words.size } }
+    // If sweep attaches mid-stream on an existing multi-word block, only animate words appended onward.
+    val initialCutoff by remember {
+        mutableIntStateOf(if (totalWords > 3) totalWords else 0)
     }
-    val staggerMs = (effectiveDuration * 0.48f).toLong().coerceIn(25L, 140L)
+    val durationMs = sweepDurationMs.coerceIn(80, 600)
+    val blurPx = with(LocalDensity.current) { sweepBlurRadiusDp.coerceIn(0f, 8f).dp.toPx() }
+    val baseOpacity = sweepInactiveOpacity.coerceIn(0f, 0.6f)
 
-    // Assign sequential start timestamps whenever new words arrive so left-to-right order holds cleanly
-    LaunchedEffect(wordSpans.size) {
-        val now = withFrameMillis { it }
-        frameNowMs = now
-        if (wordSpans.size < wordStartTimes.size) {
-            wordStartTimes.clear()
-        }
-        val prevCount = wordStartTimes.size
-        if (wordSpans.size > prevCount) {
-            var nextAllowedStart = if (prevCount == 0) {
-                now
-            } else {
-                maxOf(now, wordStartTimes.last() + staggerMs)
-            }
-            for (idx in prevCount until wordSpans.size) {
-                wordStartTimes.add(nextAllowedStart)
-                nextAllowedStart += staggerMs
-            }
-        }
-    }
-
-    // Drive frame clock only while any word is still sweeping (< 1.0f); exits immediately at idle
-    val needsAnimation = wordSpans.isNotEmpty() && (
-        wordStartTimes.size < wordSpans.size ||
-            (wordStartTimes.isNotEmpty() && frameNowMs < wordStartTimes.last() + effectiveDuration)
-        )
-
-    LaunchedEffect(needsAnimation, effectiveDuration, wordSpans.size) {
-        if (!needsAnimation) return@LaunchedEffect
-        while (true) {
-            val now = withFrameMillis { it }
-            frameNowMs = now
-            val lastStart = wordStartTimes.lastOrNull() ?: break
-            if (now >= lastStart + effectiveDuration && wordStartTimes.size >= wordSpans.size) {
-                break
-            }
-        }
-    }
-
-    val baseInactive = if (sweepMode == SweepAnimationMode.PERFORMANCE) {
-        0.18f
-    } else {
-        sweepInactiveOpacity.coerceIn(0f, 0.6f)
-    }
-
-    val sweptAnnotated = if (wordSpans.isEmpty()) {
-        annotated
-    } else {
-        buildAnnotatedString {
-            append(annotated)
-            for (i in wordSpans.indices) {
-                val span = wordSpans[i]
-                val startTime = wordStartTimes.getOrNull(i)
-                val frac = when {
-                    startTime == null -> 0f
-                    frameNowMs <= startTime -> 0f
-                    else -> ((frameNowMs - startTime).toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+        modifier = modifier,
+    ) {
+        lines.forEachIndexed { lineIdx, line ->
+            if (line.words.isEmpty()) {
+                if (lineIdx < lines.lastIndex) {
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
-
-                if (frac >= 1f) continue
-
-                if (frac <= 0f) {
-                    addStyle(
-                        style = SpanStyle(color = color.copy(alpha = baseInactive)),
-                        start = span.start,
-                        end = span.end,
-                    )
-                } else if (sweepMode == SweepAnimationMode.QUALITY && textLayout != null) {
-                    val layout = textLayout!!
-                    val endIdx = (span.end - 1).coerceAtLeast(span.start)
-                    if (endIdx < layout.layoutInput.text.length) {
-                        val startBox = layout.getBoundingBox(span.start)
-                        val endBox = layout.getBoundingBox(endIdx)
-                        if (kotlin.math.abs(startBox.top - endBox.top) < 2f && endBox.right > startBox.left) {
-                            val wordWidth = (endBox.right - startBox.left).coerceAtLeast(8f)
-                            val halfFeather = sweepGradientSoftness.coerceIn(0.1f, 0.95f) * 0.55f
-                            val sweepCenter = lerpFloat(-halfFeather, 1f + halfFeather, frac)
-                            val x0 = startBox.left + (sweepCenter - halfFeather) * wordWidth
-                            val x1 = (startBox.left + (sweepCenter + halfFeather) * wordWidth).coerceAtLeast(x0 + 2f)
-                            addStyle(
-                                style = SpanStyle(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(color, color.copy(alpha = baseInactive)),
-                                        startX = x0,
-                                        endX = x1,
-                                        tileMode = TileMode.Clamp,
-                                    )
-                                ),
-                                start = span.start,
-                                end = span.end,
-                            )
-                        } else {
-                            addStyle(
-                                style = SpanStyle(color = color.copy(alpha = lerpFloat(baseInactive, 1f, frac))),
-                                start = span.start,
-                                end = span.end,
+            } else {
+                FlowRow(modifier = Modifier.fillMaxWidth()) {
+                    line.words.forEachIndexed { localIdx, slice ->
+                        val globalIdx = line.globalStartIndex + localIdx
+                        key(globalIdx) {
+                            SweepWordLeaf(
+                                slice = slice,
+                                style = mergedStyle,
+                                shouldAnimate = globalIdx >= initialCutoff,
+                                durationMs = durationMs,
+                                blurRadiusPx = blurPx,
+                                inactiveOpacity = baseOpacity,
                             )
                         }
-                    } else {
-                        addStyle(
-                            style = SpanStyle(color = color.copy(alpha = lerpFloat(baseInactive, 1f, frac))),
-                            start = span.start,
-                            end = span.end,
-                        )
                     }
-                } else {
-                    // Performance mode: pure color-alpha step per word, zero shaders
-                    addStyle(
-                        style = SpanStyle(color = color.copy(alpha = lerpFloat(baseInactive, 1f, frac))),
-                        start = span.start,
-                        end = span.end,
-                    )
                 }
             }
         }
     }
+}
 
-    Text(
-        text = sweptAnnotated,
+@Composable
+private fun SweepWordLeaf(
+    slice: AnnotatedString,
+    style: TextStyle,
+    shouldAnimate: Boolean,
+    durationMs: Int,
+    blurRadiusPx: Float,
+    inactiveOpacity: Float,
+) {
+    if (!shouldAnimate) {
+        BasicText(text = slice, style = style)
+        return
+    }
+
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+        )
+    }
+
+    BasicText(
+        text = slice,
         style = style,
-        color = color,
-        onTextLayout = { textLayout = it },
-        modifier = modifier,
+        modifier = Modifier.graphicsLayer {
+            val p = progress.value
+            alpha = inactiveOpacity + (1f - inactiveOpacity) * p
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadiusPx > 0.25f) {
+                val radius = (1f - p) * blurRadiusPx
+                renderEffect = if (radius > 0.25f) {
+                    BlurEffect(radius, radius, TileMode.Decal)
+                } else {
+                    null
+                }
+            }
+        },
     )
 }

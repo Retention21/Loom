@@ -12,7 +12,6 @@ data class SocCapabilityProfile(
     val supportsSve: Boolean,
     val supportsFp16: Boolean,
     val supportsSme: Boolean,
-    val isOldMaliGpu: Boolean,
     val isEmulator: Boolean,
     val cpuProfile: CpuTopologyProfile,
 ) {
@@ -46,7 +45,7 @@ data class SocCapabilityProfile(
             } else {
                 add("NEON ($isaList)")
             }
-            add("YNNPACK")
+            add("OpenCL GPU")
             add("mmap")
             if (adaptive120HzEnabled) add("60/120Hz")
         }
@@ -73,7 +72,7 @@ data class SocCapabilityProfile(
         appendLine()
         appendLine("Active Optimizations:")
         appendLine(
-            "• GGUF (llama.cpp): " + when {
+            "• GGUF (llama.cpp CPU): " + when {
                 runtimeActiveKleidiai == true && nativeKleidiaiVerified ->
                     "Custom NDK KleidiAI ACTIVE (runtime HWCAP dispatch + weight repacking)"
                 runtimeActiveKleidiai == false && kleidiaiEnabled ->
@@ -86,12 +85,11 @@ data class SocCapabilityProfile(
                     "Standard baseline NEON selected"
             }
         )
-        appendLine("• LiteRT-LM CPU: YNNPACK fast kernels + Auto thread affinity")
         appendLine(
-            "• GPU Heuristic: " + when {
-                isEmulator -> "Emulator detected -> CPU preferred"
-                isOldMaliGpu -> "Legacy Mali/Exynos detected -> CPU YNNPACK recommended"
-                else -> "OpenCL GPU eligible + shader disk cache"
+            "• LiteRT-LM (GPU-Only): " + if (isEmulator) {
+                "Emulator detected (no OpenCL GPU delegate; use GGUF on llama.cpp)"
+            } else {
+                "OpenCL GPU + persistent shader disk cache"
             }
         )
         append("• Storage & Display: Zero-copy mmap always ON; Adaptive 120Hz/60Hz ${if (adaptive120HzEnabled) "ON" else "OFF"}")
@@ -127,7 +125,6 @@ object SocCapabilityDetector {
             supportsSve = parsed.supportsSve,
             supportsFp16 = parsed.supportsFp16,
             supportsSme = parsed.supportsSme,
-            isOldMaliGpu = runCatching { LiteRtGpuEnvironment.isOldMaliGpu() }.getOrDefault(false),
             isEmulator = runCatching { LiteRtGpuEnvironment.isEmulator() }.getOrDefault(false),
             cpuProfile = CpuTopologyHelper.detectedProfile,
         )
@@ -136,7 +133,7 @@ object SocCapabilityDetector {
             category = TechnicalLogCategory.NATIVE,
             tag = "SoC",
             message = "Detected ${profile.socLabel} (${profile.archAbi}), ${profile.cpuProfile.bigCoreCount}/${profile.cpuProfile.totalCores} big cores",
-            details = "DotProd=${profile.supportsDotProd}, I8MM=${profile.supportsI8mm}, SVE=${profile.supportsSve}, SME=${profile.supportsSme}, FP16=${profile.supportsFp16}, OldMali=${profile.isOldMaliGpu}",
+            details = "DotProd=${profile.supportsDotProd}, I8MM=${profile.supportsI8mm}, SVE=${profile.supportsSve}, SME=${profile.supportsSme}, FP16=${profile.supportsFp16}, Emulator=${profile.isEmulator}",
         )
 
         return profile

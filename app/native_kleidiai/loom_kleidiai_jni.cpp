@@ -41,8 +41,10 @@ common_sampler * g_sampler = nullptr;
 llama_model * g_draft_model = nullptr;
 llama_context * g_draft_context = nullptr;
 common_batch g_draft_batch;
+common_sampler * g_draft_sampler = nullptr;
 int g_draft_n_ctx = 1024;
 llama_pos g_draft_cur_pos = 0;
+int g_speculative_draft_tokens = 4;
 
 int g_n_ctx = 2048;
 int g_n_batch = DEFAULT_BATCH_SIZE;
@@ -102,6 +104,10 @@ bool is_valid_utf8(const char * str) {
 }
 
 void release_draft_locked() {
+    if (g_draft_sampler) {
+        common_sampler_free(g_draft_sampler);
+        g_draft_sampler = nullptr;
+    }
     g_draft_batch = common_batch();
     if (g_draft_context) {
         llama_free(g_draft_context);
@@ -166,6 +172,42 @@ int decode_tokens_in_batches(const llama_tokens & tokens, bool want_last_logit) 
         g_cur_pos += cur;
     }
     return 0;
+}
+
+int decode_draft_tokens_in_batches(const llama_tokens & tokens) {
+    if (!g_draft_context) return -1;
+    const int step_batch = std::max(32, std::min(DEFAULT_BATCH_SIZE, g_draft_n_ctx));
+    for (int i = 0; i < static_cast<int>(tokens.size()); i += step_batch) {
+        if (g_cancel_requested.load(std::memory_order_acquire)) {
+            return -2;
+        }
+        const int cur = std::min(static_cast<int>(tokens.size()) - i, step_batch);
+        if (g_draft_cur_pos + cur >= g_draft_n_ctx - OVERFLOW_HEADROOM) {
+            return -1;
+        }
+        g_draft_batch.clear();
+        for (int j = 0; j < cur; ++j) {
+            g_draft_batch.add(tokens[i + j], g_draft_cur_pos + j, 0, false);
+        }
+        if (llama_process(g_draft_context, LLAMA_PROCESS_TYPE_DECODE, g_draft_batch.get()) != 0) {
+            return -1;
+        }
+        g_draft_cur_pos += cur;
+    }
+    return 0;
+}
+
+bool decode_single_draft_token(llama_token tok, bool want_logit) {
+    if (!g_draft_context || g_draft_cur_pos + 1 >= g_draft_n_ctx - OVERFLOW_HEADROOM) {
+        return false;
+    }
+    g_draft_batch.clear();
+    g_draft_batch.add(tok, g_draft_cur_pos, 0, want_logit);
+    if (llama_process(g_draft_context, LLAMA_PROCESS_TYPE_DECODE, g_draft_batch.get()) != 0) {
+        return false;
+    }
+    g_draft_cur_pos += 1;
+    return true;
 }
 
 int load_model_internal(
@@ -422,7 +464,20 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeRewindKvToPrefix(JNIEnv *, jobject
     }
     llama_memory_seq_rm(llama_get_memory(g_context), 0, prefix_pos, -1);
     g_cur_pos = static_cast<llama_pos>(prefix_pos);
+    if (g_draft_context && prefix_pos <= g_draft_cur_pos) {
+        llama_memory_seq_rm(llama_get_memory(g_draft_context), 0, prefix_pos, -1);
+        g_draft_cur_pos = static_cast<llama_pos>(prefix_pos);
+    } else if (g_draft_context) {
+        llama_memory_clear(llama_get_memory(g_draft_context), false);
+        g_draft_cur_pos = 0;
+    }
     return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeSetSpeculativeDraftTokens(JNIEnv *, jobject, jint draft_tokens) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_speculative_draft_tokens = std::max(2, std::min(8, static_cast<int>(draft_tokens)));
 }
 
 JNIEXPORT jint JNICALL
@@ -456,7 +511,7 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadDraftModel(
             return 2;
         }
 
-        const int safe_ctx = std::max(256, std::min(static_cast<int>(n_ctx), 4096));
+        const int safe_ctx = std::max(256, std::min(static_cast<int>(n_ctx), 8192));
         const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
         llama_context_params cparams = llama_context_default_params();
         cparams.n_ctx = safe_ctx;
@@ -476,7 +531,7 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadDraftModel(
         g_draft_n_ctx = safe_ctx;
         g_draft_cur_pos = 0;
         g_draft_batch = common_batch(g_draft_context);
-        LOGI("Loaded GGUF draft model: n_ctx=%d threads=%d", g_draft_n_ctx, safe_threads);
+        LOGI("Loaded GGUF draft model: n_ctx=%d threads=%d k=%d", g_draft_n_ctx, safe_threads, g_speculative_draft_tokens);
         return 0;
     } catch (...) {
         release_draft_locked();
@@ -558,7 +613,11 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeResetKv(JNIEnv *, jobject) {
     if (g_context) {
         llama_memory_clear(llama_get_memory(g_context), false);
     }
+    if (g_draft_context) {
+        llama_memory_clear(llama_get_memory(g_draft_context), false);
+    }
     g_cur_pos = 0;
+    g_draft_cur_pos = 0;
 }
 
 JNIEXPORT void JNICALL
@@ -611,6 +670,10 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
         if (reset_kv == JNI_TRUE) {
             llama_memory_clear(llama_get_memory(g_context), false);
             g_cur_pos = 0;
+            if (g_draft_context) {
+                llama_memory_clear(llama_get_memory(g_draft_context), false);
+                g_draft_cur_pos = 0;
+            }
         }
 
         auto tokens = common_tokenize(
@@ -639,6 +702,16 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
             emit_error("Failed during prompt evaluation (llama_process).");
             return;
         }
+
+        bool draft_active = (g_draft_model != nullptr && g_draft_context != nullptr &&
+                             g_cur_pos == g_draft_cur_pos + static_cast<llama_pos>(tokens.size()) &&
+                             g_draft_cur_pos + static_cast<llama_pos>(tokens.size()) + 16 < g_draft_n_ctx);
+        if (draft_active) {
+            if (decode_draft_tokens_in_batches(tokens) != 0) {
+                draft_active = false;
+            }
+        }
+
         const auto t_prefill_end = std::chrono::steady_clock::now();
 
         if (g_sampler) {
@@ -657,28 +730,39 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
             return;
         }
 
+        if (draft_active) {
+            if (g_draft_sampler) {
+                common_sampler_free(g_draft_sampler);
+                g_draft_sampler = nullptr;
+            }
+            common_params_sampling dparams;
+            dparams.temp = 0.0f; // greedy draft proposal for fast low-overhead speculative steps
+            dparams.top_k = 1;
+            dparams.top_p = 1.0f;
+            dparams.penalty_repeat = 1.0f;
+            g_draft_sampler = common_sampler_init(g_draft_model, dparams);
+            if (!g_draft_sampler) {
+                draft_active = false;
+            }
+        }
+
         const auto * vocab = llama_model_get_vocab(g_model);
+        const auto * vocab_dft = draft_active ? llama_model_get_vocab(g_draft_model) : nullptr;
+        const int vocab_n = llama_vocab_n_tokens(vocab);
         const int safe_max_tokens = std::max(32, static_cast<int>(max_tokens));
+        const int draft_k = std::max(2, std::min(8, g_speculative_draft_tokens));
+
         std::string pending_utf8;
         int generated_tokens = 0;
         bool recorded_first_token = false;
         auto t_first_token = t_prefill_end;
+        bool hit_eog = false;
 
-        for (int step = 0; step < safe_max_tokens; ++step) {
-            if (g_cancel_requested.load(std::memory_order_acquire)) {
-                break;
-            }
-            if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
-                shift_context_sliding();
-            }
-
-            const llama_token tok = common_sampler_sample(g_sampler, g_context, -1);
-            common_sampler_accept(g_sampler, tok, true);
-
+        auto emit_token = [&](llama_token tok) -> bool {
             if (llama_vocab_is_eog(vocab, tok)) {
-                break;
+                hit_eog = true;
+                return false;
             }
-
             const std::string piece = common_token_to_piece(g_context, tok);
             pending_utf8 += piece;
             generated_tokens += 1;
@@ -686,7 +770,6 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
                 t_first_token = std::chrono::steady_clock::now();
                 recorded_first_token = true;
             }
-
             if (is_valid_utf8(pending_utf8.c_str()) && !pending_utf8.empty()) {
                 jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
                 if (jchunk && on_delta) {
@@ -695,14 +778,137 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
                 if (jchunk) env->DeleteLocalRef(jchunk);
                 pending_utf8.clear();
             }
+            return generated_tokens < safe_max_tokens;
+        };
 
-            g_batch.clear();
-            g_batch.add(tok, g_cur_pos, 0, true);
-            if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
-                emit_error("Decode failed during token generation.");
-                return;
+        // Initial token sampled cleanly from prompt prefill logits
+        llama_token id_last = common_sampler_sample(g_sampler, g_context, -1);
+        common_sampler_accept(g_sampler, id_last, true);
+        bool last_id_in_kv = false;
+        bool keep_going = emit_token(id_last);
+
+        while (keep_going && !g_cancel_requested.load(std::memory_order_acquire)) {
+            if (draft_active &&
+                (g_draft_cur_pos + draft_k + 4 >= g_draft_n_ctx - OVERFLOW_HEADROOM ||
+                 g_cur_pos + draft_k + 4 >= g_n_ctx - OVERFLOW_HEADROOM)) {
+                draft_active = false;
             }
-            g_cur_pos += 1;
+
+            if (draft_active) {
+                const llama_pos dft_pos_before = g_draft_cur_pos;
+                if (!decode_single_draft_token(id_last, true)) {
+                    draft_active = false;
+                    continue;
+                }
+
+                llama_tokens draft_tokens;
+                draft_tokens.reserve(draft_k);
+                for (int d = 0; d < draft_k; ++d) {
+                    const llama_token dft_tok = common_sampler_sample(g_draft_sampler, g_draft_context, -1);
+                    if (dft_tok < 0 || dft_tok >= vocab_n || llama_vocab_is_eog(vocab_dft, dft_tok)) {
+                        break;
+                    }
+                    draft_tokens.push_back(dft_tok);
+                    if (d + 1 < draft_k) {
+                        if (!decode_single_draft_token(dft_tok, true)) {
+                            break;
+                        }
+                    }
+                }
+
+                const llama_pos tgt_pos_before = g_cur_pos;
+                g_batch.clear();
+                g_batch.add(id_last, tgt_pos_before, 0, true);
+                for (size_t i = 0; i < draft_tokens.size(); ++i) {
+                    g_batch.add(draft_tokens[i], tgt_pos_before + 1 + static_cast<llama_pos>(i), 0, true);
+                }
+                if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+                    emit_error("Decode failed during speculative verification.");
+                    return;
+                }
+
+                const auto accepted = common_sampler_sample_and_accept_n(g_sampler, g_context, draft_tokens);
+                const int n_accepted_draft = std::max(0, static_cast<int>(accepted.size()) - 1);
+                const int drafted_count = static_cast<int>(draft_tokens.size());
+
+                const llama_pos tgt_keep_end = tgt_pos_before + 1 + n_accepted_draft;
+                if (n_accepted_draft < drafted_count) {
+                    llama_memory_seq_rm(llama_get_memory(g_context), 0, tgt_keep_end, -1);
+                }
+                g_cur_pos = tgt_keep_end;
+
+                const llama_pos dft_keep_end = dft_pos_before + 1 + n_accepted_draft;
+                if (n_accepted_draft < drafted_count) {
+                    llama_memory_seq_rm(llama_get_memory(g_draft_context), 0, dft_keep_end, -1);
+                    g_draft_cur_pos = dft_keep_end;
+                } else if (drafted_count > 0) {
+                    // All drafted tokens accepted; push final un-decoded draft token into draft KV so parity matches g_cur_pos
+                    if (!decode_single_draft_token(draft_tokens.back(), false)) {
+                        draft_active = false;
+                    }
+                }
+
+                for (size_t i = 0; i < accepted.size(); ++i) {
+                    const llama_token tok = accepted[i];
+                    id_last = tok;
+                    last_id_in_kv = (static_cast<int>(i) < n_accepted_draft);
+                    keep_going = emit_token(tok);
+                    if (!keep_going) {
+                        const int emitted_in_kv = std::min(static_cast<int>(i + 1), n_accepted_draft);
+                        if (emitted_in_kv < n_accepted_draft) {
+                            const llama_pos exact_tgt_end = tgt_pos_before + 1 + emitted_in_kv;
+                            llama_memory_seq_rm(llama_get_memory(g_context), 0, exact_tgt_end, -1);
+                            g_cur_pos = exact_tgt_end;
+                            if (g_draft_context) {
+                                const llama_pos exact_dft_end = dft_pos_before + 1 + emitted_in_kv;
+                                llama_memory_seq_rm(llama_get_memory(g_draft_context), 0, exact_dft_end, -1);
+                                g_draft_cur_pos = exact_dft_end;
+                            }
+                        }
+                        break;
+                    }
+                }
+            } else {
+                if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
+                    shift_context_sliding();
+                }
+                g_batch.clear();
+                g_batch.add(id_last, g_cur_pos, 0, true);
+                if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+                    emit_error("Decode failed during token generation.");
+                    return;
+                }
+                g_cur_pos += 1;
+                if (g_draft_context && g_draft_cur_pos + 1 < g_draft_n_ctx - OVERFLOW_HEADROOM) {
+                    decode_single_draft_token(id_last, false);
+                }
+
+                id_last = common_sampler_sample(g_sampler, g_context, -1);
+                common_sampler_accept(g_sampler, id_last, true);
+                last_id_in_kv = false;
+                keep_going = emit_token(id_last);
+            }
+        }
+
+        // Flush any final non-EOG emitted token into KV so incremental multi-turn prefix caching stays exact
+        if (!hit_eog && !last_id_in_kv && !g_cancel_requested.load(std::memory_order_acquire) && g_cur_pos < g_n_ctx - OVERFLOW_HEADROOM) {
+            g_batch.clear();
+            g_batch.add(id_last, g_cur_pos, 0, false);
+            if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) == 0) {
+                g_cur_pos += 1;
+                if (g_draft_context && g_draft_cur_pos + 1 < g_draft_n_ctx - OVERFLOW_HEADROOM) {
+                    decode_single_draft_token(id_last, false);
+                }
+            }
+        }
+
+        if (!pending_utf8.empty() && is_valid_utf8(pending_utf8.c_str())) {
+            jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
+            if (jchunk && on_delta) {
+                env->CallVoidMethod(j_callback, on_delta, jchunk);
+            }
+            if (jchunk) env->DeleteLocalRef(jchunk);
+            pending_utf8.clear();
         }
 
         const auto t_end = std::chrono::steady_clock::now();

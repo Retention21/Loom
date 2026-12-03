@@ -23,30 +23,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +36,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,15 +44,14 @@ import com.example.llm.TechnicalLogCategory
 import com.example.llm.TechnicalLogEntry
 import com.example.llm.TechnicalLogLevel
 import com.example.llm.TechnicalLogManager
+import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.MonoCodeStyle
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TechnicalLogsSheet(
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val clipboard = LocalClipboardManager.current
     val allLogs by TechnicalLogManager.logs.collectAsStateWithLifecycle()
 
@@ -109,19 +85,17 @@ fun TechnicalLogsSheet(
     val inferenceCount = remember(allLogs) { allLogs.count { it.category == TechnicalLogCategory.INFERENCE } }
     val storageCount = remember(allLogs) { allLogs.count { it.category == TechnicalLogCategory.STORAGE } }
 
-    ModalBottomSheet(
+    LoomModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         modifier = Modifier.testTag("technical_logs_sheet"),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.92f)
+                .fillMaxHeight(0.88f)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp),
         ) {
-            // Header Row
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -131,28 +105,28 @@ fun TechnicalLogsSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Terminal,
+                    LoomIcon(
+                        imageVector = LoomIcons.Terminal,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = LoomTheme.colors.primary,
                         modifier = Modifier.size(24.dp),
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Column {
-                        Text(
+                        LoomText(
                             text = "Technical Runtime Logs",
-                            style = MaterialTheme.typography.titleMedium,
+                            style = LoomTheme.typography.titleMedium,
                         )
-                        Text(
+                        LoomText(
                             text = "${filteredLogs.size} of ${allLogs.size} events",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.onSurfaceVariant,
                         )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
+                    LoomIconButton(
                         onClick = {
                             val text = TechnicalLogManager.exportPlainText(selectedCategory)
                             clipboard.setText(AnnotatedString(text))
@@ -160,29 +134,31 @@ fun TechnicalLogsSheet(
                         },
                         modifier = Modifier.testTag("copy_logs_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.ContentCopy,
+                        LoomIcon(
+                            imageVector = LoomIcons.ContentCopy,
                             contentDescription = "Copy logs",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = LoomTheme.colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
 
-                    IconButton(
+                    LoomIconButton(
                         onClick = { TechnicalLogManager.clear() },
                         modifier = Modifier.testTag("clear_logs_button"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
+                        LoomIcon(
+                            imageVector = LoomIcons.Delete,
                             contentDescription = "Clear logs",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = LoomTheme.colors.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
 
             AnimatedVisibility(visible = copyNoticeVisible) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                LoomSurface(
+                    color = LoomTheme.colors.primaryContainer,
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -192,17 +168,17 @@ fun TechnicalLogsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Check,
+                        LoomIcon(
+                            imageVector = LoomIcons.Check,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = LoomTheme.colors.onPrimaryContainer,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
+                        LoomText(
                             text = "Logs copied to clipboard (${filteredLogs.size} entries)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            style = LoomTheme.typography.labelMedium,
+                            color = LoomTheme.colors.onPrimaryContainer,
                         )
                     }
                 }
@@ -210,28 +186,29 @@ fun TechnicalLogsSheet(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Search Bar
-            OutlinedTextField(
+            LoomOutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("search_logs_input"),
-                placeholder = { Text("Filter tags, kernels, errors, mmap...", style = MaterialTheme.typography.bodySmall) },
+                placeholder = "Filter tags, kernels, errors, mmap...",
                 leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Default.Search,
+                    LoomIcon(
+                        imageVector = LoomIcons.Search,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
+                        tint = LoomTheme.colors.onSurfaceVariant,
                     )
                 },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(
-                                imageVector = Icons.Default.Clear,
+                        LoomIconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(36.dp)) {
+                            LoomIcon(
+                                imageVector = LoomIcons.Close,
                                 contentDescription = "Clear search",
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
+                                tint = LoomTheme.colors.onSurfaceVariant,
                             )
                         }
                     }
@@ -242,71 +219,69 @@ fun TechnicalLogsSheet(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Category Filter Chips
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                LoomFilterChip(
                     selected = selectedCategory == TechnicalLogCategory.ALL && !errorsOnly,
                     onClick = {
                         selectedCategory = TechnicalLogCategory.ALL
                         errorsOnly = false
                     },
-                    label = { Text("All (${allLogs.size})") },
+                    label = { LoomText("All (${allLogs.size})", style = LoomTheme.typography.labelMedium) },
                 )
 
-                FilterChip(
+                LoomFilterChip(
                     selected = selectedCategory == TechnicalLogCategory.NATIVE && !errorsOnly,
                     onClick = {
                         selectedCategory = TechnicalLogCategory.NATIVE
                         errorsOnly = false
                     },
-                    label = { Text("Native & Kernels ($nativeCount)") },
+                    label = { LoomText("Native & Kernels ($nativeCount)", style = LoomTheme.typography.labelMedium) },
                 )
 
-                FilterChip(
+                LoomFilterChip(
                     selected = selectedCategory == TechnicalLogCategory.INFERENCE && !errorsOnly,
                     onClick = {
                         selectedCategory = TechnicalLogCategory.INFERENCE
                         errorsOnly = false
                     },
-                    label = { Text("Inference ($inferenceCount)") },
+                    label = { LoomText("Inference ($inferenceCount)", style = LoomTheme.typography.labelMedium) },
                 )
 
-                FilterChip(
+                LoomFilterChip(
                     selected = selectedCategory == TechnicalLogCategory.STORAGE && !errorsOnly,
                     onClick = {
                         selectedCategory = TechnicalLogCategory.STORAGE
                         errorsOnly = false
                     },
-                    label = { Text("Storage & MMAP ($storageCount)") },
+                    label = { LoomText("Storage & MMAP ($storageCount)", style = LoomTheme.typography.labelMedium) },
                 )
 
-                FilterChip(
+                LoomFilterChip(
                     selected = errorsOnly,
-                    onClick = {
-                        errorsOnly = !errorsOnly
-                    },
-                    label = { Text("Errors ($errorCount)") },
-                    colors = if (errorCount > 0) {
-                        FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.errorContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onErrorContainer,
-                        )
+                    onClick = { errorsOnly = !errorsOnly },
+                    label = { LoomText("Errors ($errorCount)", style = LoomTheme.typography.labelMedium) },
+                    selectedContainerColor = if (errorCount > 0) {
+                        LoomTheme.colors.errorContainer
                     } else {
-                        FilterChipDefaults.filterChipColors()
+                        LoomTheme.colors.primaryContainer
+                    },
+                    selectedContentColor = if (errorCount > 0) {
+                        LoomTheme.colors.onErrorContainer
+                    } else {
+                        LoomTheme.colors.onPrimaryContainer
                     },
                 )
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider()
+            LoomHorizontalDivider()
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Log entries list
             if (filteredLogs.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -318,22 +293,22 @@ fun TechnicalLogsSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(24.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Info,
+                        LoomIcon(
+                            imageVector = LoomIcons.Info,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = LoomTheme.colors.onSurfaceVariant,
                             modifier = Modifier.size(36.dp),
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text(
+                        LoomText(
                             text = if (allLogs.isEmpty()) {
                                 "No technical log entries recorded yet.\nNative kernel dispatches and inference events appear here in real-time."
                             } else {
                                 "No log entries match the current filter."
                             },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = LoomTheme.typography.bodyMedium,
+                            color = LoomTheme.colors.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
@@ -369,27 +344,24 @@ private fun LogEntryCard(
     onToggleExpand: () -> Unit,
 ) {
     val levelContainerColor = when (entry.level) {
-        TechnicalLogLevel.ERROR -> MaterialTheme.colorScheme.errorContainer
-        TechnicalLogLevel.WARN -> MaterialTheme.colorScheme.tertiaryContainer
-        TechnicalLogLevel.INFO -> MaterialTheme.colorScheme.primaryContainer
-        TechnicalLogLevel.DEBUG -> MaterialTheme.colorScheme.surfaceContainerHigh
+        TechnicalLogLevel.ERROR -> LoomTheme.colors.errorContainer
+        TechnicalLogLevel.WARN -> LoomTheme.colors.tertiaryContainer
+        TechnicalLogLevel.INFO -> LoomTheme.colors.primaryContainer
+        TechnicalLogLevel.DEBUG -> LoomTheme.colors.surfaceContainerHigh
     }
     val levelContentColor = when (entry.level) {
-        TechnicalLogLevel.ERROR -> MaterialTheme.colorScheme.onErrorContainer
-        TechnicalLogLevel.WARN -> MaterialTheme.colorScheme.onTertiaryContainer
-        TechnicalLogLevel.INFO -> MaterialTheme.colorScheme.onPrimaryContainer
-        TechnicalLogLevel.DEBUG -> MaterialTheme.colorScheme.onSurfaceVariant
+        TechnicalLogLevel.ERROR -> LoomTheme.colors.onErrorContainer
+        TechnicalLogLevel.WARN -> LoomTheme.colors.onTertiaryContainer
+        TechnicalLogLevel.INFO -> LoomTheme.colors.onPrimaryContainer
+        TechnicalLogLevel.DEBUG -> LoomTheme.colors.onSurfaceVariant
     }
 
-    Card(
+    LoomSurface(
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        ),
+        color = LoomTheme.colors.surfaceContainerLow,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            // Header Row: Level badge, Category, Tag, Timestamp
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -399,14 +371,13 @@ private fun LogEntryCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f),
                 ) {
-                    // Level badge
-                    Surface(
+                    LoomSurface(
                         color = levelContainerColor,
                         shape = RoundedCornerShape(4.dp),
                     ) {
-                        Text(
+                        LoomText(
                             text = entry.level.shortLabel,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = LoomTheme.typography.labelSmall,
                             color = levelContentColor,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -415,73 +386,63 @@ private fun LogEntryCard(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    // Tag badge
-                    Text(
+                    LoomText(
                         text = "[${entry.tag}]",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.primary,
                         fontWeight = FontWeight.SemiBold,
                     )
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    Text(
+                    LoomText(
                         text = "· ${entry.category.displayName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                // Timestamp
-                Text(
+                LoomText(
                     text = entry.formatTime(),
-                    style = MonoCodeStyle.copy(fontSize = androidx.compose.ui.unit.TextUnit.Unspecified),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = LoomTheme.typography.labelSmall,
+                    color = LoomTheme.colors.onSurfaceVariant,
                     modifier = Modifier.padding(start = 4.dp),
                 )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Main Message
-            Text(
+            LoomText(
                 text = entry.message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = LoomTheme.typography.bodyMedium,
+                color = LoomTheme.colors.onSurface,
             )
 
-            // Optional Details block
             if (!entry.details.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth(),
+                LoomSurface(
+                    onClick = onToggleExpand,
+                    shape = RoundedCornerShape(6.dp),
+                    color = LoomTheme.colors.surfaceContainerHigh,
                 ) {
-                    Surface(
-                        onClick = onToggleExpand,
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = if (isExpanded) "Hide Details" else "View Details",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
+                        LoomText(
+                            text = if (isExpanded) "Hide Details" else "View Details",
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        LoomIcon(
+                            imageVector = if (isExpanded) LoomIcons.ExpandLess else LoomIcons.ExpandMore,
+                            contentDescription = null,
+                            tint = LoomTheme.colors.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                 }
 
@@ -496,15 +457,15 @@ private fun LogEntryCard(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
-                                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        color = LoomTheme.colors.surfaceContainerHighest,
                                         shape = RoundedCornerShape(8.dp),
                                     )
                                     .padding(8.dp),
                             ) {
-                                Text(
+                                LoomText(
                                     text = entry.details,
                                     style = MonoCodeStyle,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = LoomTheme.colors.onSurface,
                                 )
                             }
                         }

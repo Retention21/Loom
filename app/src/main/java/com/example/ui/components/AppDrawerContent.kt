@@ -1,40 +1,31 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Terminal
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.NavigationDrawerItemDefaults
-import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ConversationEntity
+import com.example.ui.theme.LoomTheme
 
 @Composable
 fun AppDrawerContent(
@@ -49,36 +40,40 @@ fun AppDrawerContent(
     onOpenBenchmark: () -> Unit = {},
     onOpenTechnicalLogs: () -> Unit,
 ) {
-    ModalDrawerSheet(
-        modifier = Modifier.width(300.dp),
+    LoomSurface(
+        shape = RoundedCornerShape(topEnd = 20.dp, bottomEnd = 20.dp),
+        color = LoomTheme.colors.surfaceContainerLow,
+        contentColor = LoomTheme.colors.onSurface,
+        modifier = Modifier
+            .width(300.dp)
+            .fillMaxHeight(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .padding(horizontal = 12.dp, vertical = 16.dp),
         ) {
-            Text(
+            LoomText(
                 text = "Loom",
-                style = MaterialTheme.typography.titleLarge,
+                style = LoomTheme.typography.titleLarge,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )
 
-            NavigationDrawerItem(
-                label = { Text("New Chat") },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
+            DrawerActionRow(
+                label = "New Chat",
+                icon = LoomIcons.Add,
                 selected = false,
                 onClick = onNewChat,
-                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
             )
 
             Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider()
+            LoomHorizontalDivider()
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
+            LoomText(
                 text = "Conversations",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = LoomTheme.typography.labelMedium,
+                color = LoomTheme.colors.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
             )
 
@@ -91,66 +86,103 @@ fun AppDrawerContent(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        NavigationDrawerItem(
-                            label = {
-                                Text(
-                                    text = conv.title,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            icon = {
-                                Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null)
-                            },
+                        DrawerActionRow(
+                            label = conv.title,
+                            icon = LoomIcons.ChatBubbleOutline,
                             selected = conv.id == activeConversationId,
                             onClick = { onSelectConversation(conv.id) },
                             modifier = Modifier.weight(1f),
                         )
-                        IconButton(onClick = { onDeleteConversation(conv.id) }) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
+                        LoomIconButton(onClick = { onDeleteConversation(conv.id) }) {
+                            LoomIcon(
+                                imageVector = LoomIcons.Delete,
                                 contentDescription = "Delete chat ${conv.title}",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = LoomTheme.colors.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 }
             }
 
-            HorizontalDivider()
+            LoomHorizontalDivider()
             Spacer(modifier = Modifier.height(8.dp))
 
-            NavigationDrawerItem(
-                label = { Text("Models & Engine") },
-                icon = { Icon(Icons.Default.Memory, contentDescription = null) },
+            DrawerActionRow(
+                label = "Models & Engine",
+                icon = LoomIcons.Memory,
                 selected = false,
                 onClick = onOpenModels,
             )
-            NavigationDrawerItem(
-                label = { Text("Lorebook & Rules") },
-                icon = { Icon(Icons.Outlined.AutoStories, contentDescription = null) },
+            DrawerActionRow(
+                label = "Lorebook & Rules",
+                icon = LoomIcons.AutoStories,
                 selected = false,
                 onClick = onOpenLorebook,
             )
-            NavigationDrawerItem(
-                label = { Text("Tuning & Theme") },
-                icon = { Icon(Icons.Default.Tune, contentDescription = null) },
+            DrawerActionRow(
+                label = "Tuning & Theme",
+                icon = LoomIcons.Tune,
                 selected = false,
                 onClick = onOpenTuning,
             )
-            NavigationDrawerItem(
-                label = { Text("Benchmarking Suite") },
-                icon = { Icon(Icons.Outlined.Speed, contentDescription = null) },
+            DrawerActionRow(
+                label = "Benchmarking Suite",
+                icon = LoomIcons.Speed,
                 selected = false,
                 onClick = onOpenBenchmark,
                 modifier = Modifier.testTag("drawer_benchmark_item"),
             )
-            NavigationDrawerItem(
-                label = { Text("Technical Logs") },
-                icon = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
+            DrawerActionRow(
+                label = "Technical Logs",
+                icon = LoomIcons.Terminal,
                 selected = false,
                 onClick = onOpenTechnicalLogs,
                 modifier = Modifier.testTag("drawer_technical_logs_item"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun DrawerActionRow(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bg = if (selected) LoomTheme.colors.primaryContainer else Color.Transparent
+    val fg = if (selected) LoomTheme.colors.onPrimaryContainer else LoomTheme.colors.onSurface
+    LoomSurface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        contentColor = fg,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(14.dp)),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+        ) {
+            LoomIcon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            LoomText(
+                text = label,
+                style = LoomTheme.typography.labelLarge,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
