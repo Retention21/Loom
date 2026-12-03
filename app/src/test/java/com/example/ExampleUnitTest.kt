@@ -461,4 +461,23 @@ class ExampleUnitTest {
         assertTrue(com.example.llm.TechnicalLogManager.logs.value.isEmpty())
         assertEquals("No technical log entries recorded.", com.example.llm.TechnicalLogManager.exportPlainText())
     }
+
+    @Test
+    fun thoughtParser_stripsToolAndFunctionCallsCleanly() {
+        val rawWithToolCall = "Here is the response.<tool_call><function=bash><parameter=answer>Test</parameter></function></tool_call> Enjoy!"
+        val parsed = com.example.llm.ThoughtParser.parse(rawWithToolCall)
+        assertEquals("Here is the response. Enjoy!", parsed.visibleContent)
+
+        val rawWithDanglingTags = "Hello <function=bash> world"
+        val parsedDangling = com.example.llm.ThoughtParser.parse(rawWithDanglingTags)
+        assertEquals("Hello  world", parsedDangling.visibleContent)
+    }
+
+    @Test
+    fun markdownAnnotator_parsesBoldItalicAndCodeSpans() {
+        val annotated = com.example.util.MarkdownAnnotator.toAnnotatedString("This is **bold**, *italic*, and `code` text.")
+        assertTrue(annotated.text.contains("This is bold, italic, and code text."))
+        // Verify span styles were created
+        assertTrue(annotated.spanStyles.isNotEmpty())
+    }
 }

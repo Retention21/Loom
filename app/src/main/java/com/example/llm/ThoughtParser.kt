@@ -18,6 +18,16 @@ object ThoughtParser {
         options = setOf(RegexOption.IGNORE_CASE),
     )
 
+    private val TOOL_CALL_REGEX = Regex(
+        pattern = """<(?:tool_call|function|parameter)[^>]*>.*?</(?:tool_call|function|parameter)>|<(?:tool_call|function|parameter)[^>]*/>""",
+        options = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE),
+    )
+
+    private val RAW_TAG_STRIP_REGEX = Regex(
+        pattern = """</?(?:tool_call|function|parameter)[^>]*>""",
+        options = setOf(RegexOption.IGNORE_CASE),
+    )
+
     fun parse(rawContent: String): ParsedAssistantReply {
         if (rawContent.isEmpty()) {
             return ParsedAssistantReply(
@@ -27,8 +37,11 @@ object ThoughtParser {
             )
         }
 
+        val sanitized = TOOL_CALL_REGEX.replace(rawContent, "")
+            .replace(RAW_TAG_STRIP_REGEX, "")
+
         val thoughts = mutableListOf<String>()
-        var remaining = COMPLETE_BLOCK_REGEX.replace(rawContent) { match ->
+        var remaining = COMPLETE_BLOCK_REGEX.replace(sanitized) { match ->
             val inner = match.groupValues[2].trim()
             if (inner.isNotEmpty()) {
                 thoughts.add(inner)

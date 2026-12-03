@@ -87,6 +87,7 @@ import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
 import com.example.llm.ActiveModelState
 import com.example.llm.ThoughtParser
+import com.example.util.MarkdownAnnotator
 import com.example.ui.theme.MonoCodeStyle
 import kotlinx.coroutines.delay
 
@@ -729,7 +730,7 @@ private fun FormattedAssistantContent(
                             }
                         } else if (segment.isNotBlank()) {
                             Text(
-                                text = segment.trim(),
+                                text = MarkdownAnnotator.toAnnotatedString(segment.trim()),
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
