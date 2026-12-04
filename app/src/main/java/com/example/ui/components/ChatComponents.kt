@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -58,6 +59,7 @@ import com.example.data.model.MessageRole
 import com.example.llm.ActiveModelState
 import com.example.llm.ThoughtParser
 import com.example.ui.theme.LoomTheme
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChatTopBar(
@@ -323,6 +325,15 @@ fun TelemetryStrip(
     }
 }
 
+private data class ViewportAnchorSnapshot(
+    val viewportHeight: Int,
+    val viewportEndOffset: Int,
+    val totalItemsCount: Int,
+    val lastVisibleIndex: Int,
+    val lastVisibleBottom: Int,
+    val isScrollInProgress: Boolean,
+)
+
 @Composable
 fun ChatMessageList(
     messages: List<ChatMessageEntity>,
@@ -339,9 +350,14 @@ fun ChatMessageList(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    val nearBottomThresholdPx = with(density) { 140.dp.roundToPx() }
     var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var lastHandledScrollNonce by remember { mutableIntStateOf(scrollToBottomNonce) }
     var wasGenerating by remember { mutableStateOf(false) }
+    var trackedViewportHeight by remember { mutableIntStateOf(0) }
+    var stickOnViewportShrink by remember { mutableStateOf(true) }
+    var recentlyFinishedStreaming by remember { mutableStateOf(false) }
 
     val totalCount by remember(messages.size, streamingContent.isNotEmpty(), isGenerating) {
         derivedStateOf {
@@ -359,8 +375,17 @@ fun ChatMessageList(
         val justFinishedGenerating = wasGenerating && !isGenerating
         wasGenerating = isGenerating
 
+        if (isGenerating) {
+            recentlyFinishedStreaming = false
+            stickOnViewportShrink = true
+        } else if (justFinishedGenerating) {
+            recentlyFinishedStreaming = true
+            stickOnViewportShrink = true
+        }
+
         if (sendTriggered) {
             lastHandledScrollNonce = scrollToBottomNonce
+            stickOnViewportShrink = true
             if (isGenerating) {
                 listState.scrollToItem(totalCount - 1, scrollOffset = 1_000_000)
             } else {
@@ -371,17 +396,44 @@ fun ChatMessageList(
         }
     }
 
-    // Also follow line-wrap height expansions asynchronously during word-reveal sweep animation.
-    LaunchedEffect(isGenerating) {
-        if (!isGenerating) return@LaunchedEffect
+    // Keep post-stream grace window active briefly so tapping the input after completion keeps the reply in view.
+    LaunchedEffect(recentlyFinishedStreaming) {
+        if (recentlyFinishedStreaming) {
+            delay(15_000)
+            recentlyFinishedStreaming = false
+        }
+    }
+
+    // Follow line-wrap height expansions during streaming AND keep bottom pinned when IME shrinks viewport.
+    LaunchedEffect(listState, isGenerating) {
         snapshotFlow {
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()
-            Triple(info.totalItemsCount, last?.index ?: -1, last?.size ?: 0)
-        }.collect { (count, _, _) ->
-            if (count > 0) {
-                listState.scrollToItem(index = count - 1, scrollOffset = 1_000_000)
+            ViewportAnchorSnapshot(
+                viewportHeight = info.viewportSize.height,
+                viewportEndOffset = info.viewportEndOffset,
+                totalItemsCount = info.totalItemsCount,
+                lastVisibleIndex = last?.index ?: -1,
+                lastVisibleBottom = if (last != null) last.offset + last.size else 0,
+                isScrollInProgress = listState.isScrollInProgress,
+            )
+        }.collect { snap ->
+            if (snap.totalItemsCount <= 0 || snap.viewportHeight <= 0) return@collect
+
+            val viewportShrank = trackedViewportHeight > 0 && snap.viewportHeight < trackedViewportHeight
+            if (viewportShrank && (stickOnViewportShrink || isGenerating || recentlyFinishedStreaming)) {
+                listState.scrollToItem(index = snap.totalItemsCount - 1, scrollOffset = 1_000_000)
+            } else if (isGenerating) {
+                listState.scrollToItem(index = snap.totalItemsCount - 1, scrollOffset = 1_000_000)
+            } else if (!viewportShrank) {
+                val nearBottom = snap.lastVisibleIndex >= snap.totalItemsCount - 1 &&
+                    snap.lastVisibleBottom <= (snap.viewportEndOffset + nearBottomThresholdPx)
+                if (snap.isScrollInProgress && !nearBottom) {
+                    recentlyFinishedStreaming = false
+                }
+                stickOnViewportShrink = nearBottom || recentlyFinishedStreaming
             }
+            trackedViewportHeight = snap.viewportHeight
         }
     }
 

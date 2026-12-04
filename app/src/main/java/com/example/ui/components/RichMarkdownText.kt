@@ -33,12 +33,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.example.data.model.CHAT_FONT_SIZE_MAX_SP
 import com.example.data.model.CHAT_FONT_SIZE_MIN_SP
@@ -177,10 +180,18 @@ private fun MarkdownBlockItem(
     val baseTitleSmall = LoomTheme.typography.titleSmall
     val baseBodyMedium = LoomTheme.typography.bodyMedium
 
-    val scaledBodyStyle = remember(baseBodyStyle, fontSizeSp, lineSpacingMultiplier) {
+    val unifiedLineHeightStyle = remember {
+        LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None,
+        )
+    }
+
+    val scaledBodyStyle = remember(baseBodyStyle, fontSizeSp, lineSpacingMultiplier, unifiedLineHeightStyle) {
         baseBodyStyle.copy(
             fontSize = fontSizeSp.sp,
             lineHeight = (fontSizeSp * lineSpacingMultiplier).sp,
+            lineHeightStyle = unifiedLineHeightStyle,
         )
     }
 
@@ -394,7 +405,15 @@ fun SweepRevealText(
     sweepInactiveOpacity: Float,
     modifier: Modifier = Modifier,
 ) {
-    val mergedStyle = remember(style, color) { style.copy(color = color) }
+    val mergedStyle = remember(style, color) {
+        style.copy(
+            color = color,
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Center,
+                trim = LineHeightStyle.Trim.None,
+            ),
+        )
+    }
     if (!enableSweep || annotated.text.isBlank()) {
         BasicText(
             text = annotated,
@@ -403,6 +422,17 @@ fun SweepRevealText(
         )
         return
     }
+
+    val density = LocalDensity.current
+    val resolvedLineHeightSp = if (mergedStyle.lineHeight.isSpecified) {
+        mergedStyle.lineHeight
+    } else if (mergedStyle.fontSize.isSpecified) {
+        (mergedStyle.fontSize.value * 1.45f).sp
+    } else {
+        22.sp
+    }
+    val minLineHeightPx = with(density) { resolvedLineHeightSp.toPx().toInt().coerceAtLeast(1) }
+    val blankLineHeightDp = with(density) { resolvedLineHeightSp.toDp() }
 
     val lines = remember(annotated) { sliceAnnotatedIntoLinesAndWords(annotated) }
     val totalWords = remember(lines) { lines.sumOf { it.words.size } }
@@ -413,17 +443,17 @@ fun SweepRevealText(
     val durationMs = sweepDurationMs.coerceIn(80, 650)
     val baseOpacity = sweepInactiveOpacity.coerceIn(0f, 0.6f)
 
-    Column(
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-        modifier = modifier,
-    ) {
+    Column(modifier = modifier) {
         lines.forEachIndexed { lineIdx, line ->
             if (line.words.isEmpty()) {
                 if (lineIdx < lines.lastIndex) {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(blankLineHeightDp))
                 }
             } else {
-                WrapWordsLayout(modifier = Modifier.fillMaxWidth()) {
+                WrapWordsLayout(
+                    minLineHeightPx = minLineHeightPx,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     line.words.forEachIndexed { localIdx, slice ->
                         val globalIdx = line.globalStartIndex + localIdx
                         key(globalIdx) {
@@ -444,6 +474,7 @@ fun SweepRevealText(
 
 @Composable
 private fun WrapWordsLayout(
+    minLineHeightPx: Int,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
@@ -467,17 +498,18 @@ private fun WrapWordsLayout(
             if (currentX > 0 && maxWidth != Constraints.Infinity && currentX + placeable.width > maxWidth) {
                 layoutWidth = maxOf(layoutWidth, currentX)
                 currentX = 0
-                currentY += lineHeight
+                currentY += maxOf(lineHeight, minLineHeightPx)
                 lineHeight = 0
             }
             positionsX[i] = currentX
             positionsY[i] = currentY
             currentX += placeable.width
-            lineHeight = maxOf(lineHeight, placeable.height)
+            lineHeight = maxOf(lineHeight, placeable.height, minLineHeightPx)
         }
         layoutWidth = maxOf(layoutWidth, currentX)
         val totalWidth = layoutWidth.coerceIn(constraints.minWidth, maxWidth)
-        val totalHeight = (currentY + lineHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
+        val finalRowHeight = if (placeables.isEmpty()) 0 else maxOf(lineHeight, minLineHeightPx)
+        val totalHeight = (currentY + finalRowHeight).coerceIn(constraints.minHeight, constraints.maxHeight)
 
         layout(totalWidth, totalHeight) {
             for (i in placeables.indices) {

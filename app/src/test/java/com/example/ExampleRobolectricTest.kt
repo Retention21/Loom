@@ -34,7 +34,10 @@ class ExampleRobolectricTest {
   @Test
   fun `rich markdown and sliding curtain render cleanly on Compose Foundation`() {
     composeTestRule.setContent {
-      PocketLmTheme {
+      PocketLmTheme(
+        uiFontSizeSp = 17f,
+        uiLineSpacingMultiplier = 1.75f,
+      ) {
         Column {
           RichMarkdownContent(
             markdown = """

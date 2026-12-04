@@ -172,6 +172,8 @@ private fun buildPlatformDynamicScheme(context: Context, darkTheme: Boolean): Lo
 fun PocketLmTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
     customSeedHex: String = "",
+    uiFontSizeSp: Float = 14f,
+    uiLineSpacingMultiplier: Float = 1.45f,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themePreference) {
@@ -213,9 +215,16 @@ fun PocketLmTheme(
         )
     }
 
+    val typography = remember(uiFontSizeSp, uiLineSpacingMultiplier) {
+        scaledLoomTypography(
+            uiFontSizeSp = uiFontSizeSp,
+            uiLineSpacingMultiplier = uiLineSpacingMultiplier,
+        )
+    }
+
     CompositionLocalProvider(
         LocalLoomColors provides colorScheme,
-        LocalLoomTypography provides PocketLmTypography,
+        LocalLoomTypography provides typography,
         LocalContentColor provides colorScheme.onSurface,
         LocalTextSelectionColors provides selectionColors,
     ) {

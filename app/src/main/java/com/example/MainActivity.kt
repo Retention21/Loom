@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
             PocketLmTheme(
                 themePreference = tuning.themePreference,
                 customSeedHex = tuning.customThemeSeedHex,
+                uiFontSizeSp = tuning.uiFontSizeSp,
+                uiLineSpacingMultiplier = tuning.uiLineSpacingMultiplier,
             ) {
                 ChatScreen(viewModel = viewModel)
             }

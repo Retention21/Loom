@@ -18,6 +18,10 @@ const val CHAT_FONT_SIZE_MIN_SP: Float = 13f
 const val CHAT_FONT_SIZE_MAX_SP: Float = 22f
 const val CHAT_LINE_SPACING_MIN: Float = 1.1f
 const val CHAT_LINE_SPACING_MAX: Float = 2.0f
+const val UI_FONT_SIZE_MIN_SP: Float = 12f
+const val UI_FONT_SIZE_MAX_SP: Float = 18f
+const val UI_LINE_SPACING_MIN: Float = 1.1f
+const val UI_LINE_SPACING_MAX: Float = 2.0f
 
 data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
@@ -44,9 +48,12 @@ data class InferenceTuningConfig(
     val enableSweepAnimation: Boolean = true,
     val sweepInactiveOpacity: Float = 0.0f,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
-    // Font size & spacing
+    // Chat font size & spacing
     val chatFontSizeSp: Float = 16f,
     val chatLineSpacingMultiplier: Float = 1.5f,
+    // App UI font size & spacing (whole application except chat)
+    val uiFontSizeSp: Float = 14f,
+    val uiLineSpacingMultiplier: Float = 1.45f,
     // Lorebook
     val lorebookAutoIntervalN: Int = 50,
     val lorebookTokenBudget: Int = 384,

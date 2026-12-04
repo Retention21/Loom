@@ -31,8 +31,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.ImportedModelEntity
 import com.example.data.model.CHAT_FONT_SIZE_MAX_SP
 import com.example.data.model.CHAT_FONT_SIZE_MIN_SP
@@ -46,6 +49,10 @@ import com.example.data.model.LINE_DISPLAY_DURATION_MAX_MS
 import com.example.data.model.LINE_DISPLAY_DURATION_MIN_MS
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
+import com.example.data.model.UI_FONT_SIZE_MAX_SP
+import com.example.data.model.UI_FONT_SIZE_MIN_SP
+import com.example.data.model.UI_LINE_SPACING_MAX
+import com.example.data.model.UI_LINE_SPACING_MIN
 import com.example.llm.ActiveModelState
 import com.example.llm.ContextRamPredictor
 import com.example.llm.CpuTopologyHelper
@@ -54,10 +61,12 @@ import com.example.llm.RamRiskLevel
 import com.example.llm.SocCapabilityDetector
 import com.example.llm.TelemetryHelper
 import com.example.ui.theme.LoomTheme
+import com.example.ui.theme.PocketLmTypography
 import com.example.ui.theme.RamHeavyRed
 import com.example.ui.theme.RamLightGreen
 import com.example.ui.theme.RamMidOrange
 import com.example.ui.theme.ThemePreference
+import com.example.ui.theme.scaledLoomTypography
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -786,14 +795,22 @@ private fun TuningTabContent(
         LoomHorizontalDivider()
 
         SectionHeaderWithInfo(
-            title = "Font Size & Spacing",
-            infoTitle = "Chat Typography",
-            infoBody = "Customize chat message font size and line spacing height across both user and assistant messages.",
+            title = "Font Customization & Preview",
+            infoTitle = "Split Font Customization",
+            infoBody = "Customize Chat message typography and App UI typography independently. The live split preview reflects both zones simultaneously.",
             onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
         )
 
+        SplitFontPreviewCard(tuning = tuning)
+
+        LoomText(
+            text = "Chat Typography",
+            style = LoomTheme.typography.labelLarge,
+            color = LoomTheme.colors.primary,
+        )
+
         LabeledSliderRow(
-            label = "Font Size",
+            label = "Chat Font Size",
             valueText = String.format(Locale.ROOT, "%.1f sp", tuning.chatFontSizeSp),
             value = tuning.chatFontSizeSp.coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP),
             onValueChange = { v ->
@@ -807,7 +824,7 @@ private fun TuningTabContent(
         )
 
         LabeledSliderRow(
-            label = "Line Spacing",
+            label = "Chat Line Spacing",
             valueText = String.format(Locale.ROOT, "%.2fx", tuning.chatLineSpacingMultiplier),
             value = tuning.chatLineSpacingMultiplier.coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX),
             onValueChange = { v ->
@@ -818,6 +835,43 @@ private fun TuningTabContent(
             valueRange = CHAT_LINE_SPACING_MIN..CHAT_LINE_SPACING_MAX,
             onShowInfo = null,
             sliderTag = "line_spacing_slider",
+        )
+
+        LoomHorizontalDivider()
+
+        SectionHeaderWithInfo(
+            title = "App UI Font (Outside Chat)",
+            infoTitle = "App-Wide Interface Typography",
+            infoBody = "Scales text size and line spacing across menus, top bar, navigation drawer, sheets, buttons, and telemetry without changing chat message formatting.",
+            onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
+        )
+
+        LabeledSliderRow(
+            label = "App Font Size",
+            valueText = String.format(Locale.ROOT, "%.1f sp", tuning.uiFontSizeSp),
+            value = tuning.uiFontSizeSp.coerceIn(UI_FONT_SIZE_MIN_SP, UI_FONT_SIZE_MAX_SP),
+            onValueChange = { v ->
+                val snapped = ((v * 2f).roundToInt() / 2f)
+                    .coerceIn(UI_FONT_SIZE_MIN_SP, UI_FONT_SIZE_MAX_SP)
+                onUpdateTuning { it.copy(uiFontSizeSp = snapped) }
+            },
+            valueRange = UI_FONT_SIZE_MIN_SP..UI_FONT_SIZE_MAX_SP,
+            onShowInfo = null,
+            sliderTag = "ui_font_size_slider",
+        )
+
+        LabeledSliderRow(
+            label = "App Line Spacing",
+            valueText = String.format(Locale.ROOT, "%.2fx", tuning.uiLineSpacingMultiplier),
+            value = tuning.uiLineSpacingMultiplier.coerceIn(UI_LINE_SPACING_MIN, UI_LINE_SPACING_MAX),
+            onValueChange = { v ->
+                val snapped = ((v * 20f).roundToInt() / 20f)
+                    .coerceIn(UI_LINE_SPACING_MIN, UI_LINE_SPACING_MAX)
+                onUpdateTuning { it.copy(uiLineSpacingMultiplier = snapped) }
+            },
+            valueRange = UI_LINE_SPACING_MIN..UI_LINE_SPACING_MAX,
+            onShowInfo = null,
+            sliderTag = "ui_line_spacing_slider",
         )
 
         LoomHorizontalDivider()
@@ -1333,5 +1387,162 @@ private fun LabeledSliderRow(
             valueRange = valueRange,
             modifier = if (sliderTag != null) Modifier.testTag(sliderTag) else Modifier,
         )
+    }
+}
+
+@Composable
+private fun SplitFontPreviewCard(
+    tuning: InferenceTuningConfig,
+) {
+    val chatSize = tuning.chatFontSizeSp.coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP)
+    val chatSpacing = tuning.chatLineSpacingMultiplier.coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX)
+    val lineStyle = remember {
+        LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None,
+        )
+    }
+    val chatHeadingStyle = remember(chatSize, chatSpacing, lineStyle) {
+        val hSize = chatSize * 1.12f
+        PocketLmTypography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            fontSize = hSize.sp,
+            lineHeight = (hSize * chatSpacing.coerceAtLeast(1.2f)).sp,
+            lineHeightStyle = lineStyle,
+        )
+    }
+    val chatBodyStyle = remember(chatSize, chatSpacing, lineStyle) {
+        PocketLmTypography.bodyLarge.copy(
+            fontSize = chatSize.sp,
+            lineHeight = (chatSize * chatSpacing).sp,
+            lineHeightStyle = lineStyle,
+        )
+    }
+
+    val uiTypo = remember(tuning.uiFontSizeSp, tuning.uiLineSpacingMultiplier) {
+        scaledLoomTypography(
+            uiFontSizeSp = tuning.uiFontSizeSp,
+            uiLineSpacingMultiplier = tuning.uiLineSpacingMultiplier,
+        )
+    }
+
+    LoomSurface(
+        shape = RoundedCornerShape(14.dp),
+        color = LoomTheme.colors.surfaceContainerHigh,
+        border = BorderStroke(1.dp, LoomTheme.colors.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("font_split_preview_card"),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(14.dp),
+        ) {
+            // Zone 1: Chat Messages Preview
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    LoomText(
+                        text = "CHAT PREVIEW",
+                        style = PocketLmTypography.labelSmall,
+                        color = LoomTheme.colors.primary,
+                    )
+                    LoomText(
+                        text = String.format(Locale.ROOT, "%.1f sp · %.2fx", chatSize, chatSpacing),
+                        style = PocketLmTypography.labelSmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
+                    )
+                }
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    LoomSurface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = LoomTheme.colors.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    ) {
+                        LoomText(
+                            text = "How will replies read?",
+                            style = chatBodyStyle,
+                            color = LoomTheme.colors.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                Column {
+                    LoomText(
+                        text = "Assistant Heading",
+                        style = chatHeadingStyle,
+                        color = LoomTheme.colors.onSurface,
+                    )
+                    LoomText(
+                        text = "Streaming prose keeps this exact line spacing without jumping.",
+                        style = chatBodyStyle,
+                        color = LoomTheme.colors.onSurface,
+                    )
+                }
+            }
+
+            LoomHorizontalDivider()
+
+            // Zone 2: App UI (Outside Chat) Preview
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    LoomText(
+                        text = "APP UI PREVIEW",
+                        style = PocketLmTypography.labelSmall,
+                        color = LoomTheme.colors.secondary,
+                    )
+                    LoomText(
+                        text = String.format(
+                            Locale.ROOT,
+                            "%.1f sp · %.2fx",
+                            tuning.uiFontSizeSp,
+                            tuning.uiLineSpacingMultiplier,
+                        ),
+                        style = PocketLmTypography.labelSmall,
+                        color = LoomTheme.colors.onSurfaceVariant,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        LoomText(
+                            text = "Runtime Controls",
+                            style = uiTypo.titleSmall,
+                            color = LoomTheme.colors.onSurface,
+                        )
+                        LoomText(
+                            text = "Top bar, sheets, menus, and buttons scale independently.",
+                            style = uiTypo.bodySmall,
+                            color = LoomTheme.colors.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    LoomSurface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = LoomTheme.colors.surfaceContainerHighest,
+                    ) {
+                        LoomText(
+                            text = "GPU Active",
+                            style = uiTypo.labelMedium,
+                            color = LoomTheme.colors.primary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
