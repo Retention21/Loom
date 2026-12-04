@@ -840,7 +840,7 @@ private fun TuningTabContent(
         SectionHeaderWithInfo(
             title = "App UI Font (Outside Chat)",
             infoTitle = "App-Wide Interface Typography",
-            infoBody = "Scales text size and line spacing across menus, top bar, navigation drawer, sheets, buttons, and telemetry without changing chat message formatting.",
+            infoBody = "Scales text size across menus, top bar, navigation drawer, sheets, buttons, and telemetry without changing chat message formatting.",
             onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
         )
 
@@ -857,8 +857,6 @@ private fun TuningTabContent(
             onShowInfo = null,
             sliderTag = "ui_font_size_slider",
         )
-
-
 
         LoomHorizontalDivider()
 
@@ -1373,161 +1371,6 @@ private fun LabeledSliderRow(
             valueRange = valueRange,
             modifier = if (sliderTag != null) Modifier.testTag(sliderTag) else Modifier,
         )
-    }
-}
-
-@Composable
-private fun SplitFontPreviewCard(
-    tuning: InferenceTuningConfig,
-) {
-    val chatSize = tuning.chatFontSizeSp.coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP)
-    val chatSpacing = tuning.chatLineSpacingMultiplier.coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX)
-    val lineStyle = remember {
-        LineHeightStyle(
-            alignment = LineHeightStyle.Alignment.Center,
-            trim = LineHeightStyle.Trim.None,
-        )
-    }
-    val chatHeadingStyle = remember(chatSize, chatSpacing, lineStyle) {
-        val hSize = chatSize * 1.12f
-        PocketLmTypography.titleMedium.copy(
-            fontWeight = FontWeight.Bold,
-            fontSize = hSize.sp,
-            lineHeight = (hSize * chatSpacing.coerceAtLeast(1.2f)).sp,
-            lineHeightStyle = lineStyle,
-        )
-    }
-    val chatBodyStyle = remember(chatSize, chatSpacing, lineStyle) {
-        PocketLmTypography.bodyLarge.copy(
-            fontSize = chatSize.sp,
-            lineHeight = (chatSize * chatSpacing).sp,
-            lineHeightStyle = lineStyle,
-        )
-    }
-
-    val uiTypo = remember(tuning.uiFontSizeSp) {
-        scaledLoomTypography(
-            uiFontSizeSp = tuning.uiFontSizeSp,
-        )
-    }
-
-    LoomSurface(
-        shape = RoundedCornerShape(14.dp),
-        color = LoomTheme.colors.surfaceContainerHigh,
-        border = BorderStroke(1.dp, LoomTheme.colors.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("font_split_preview_card"),
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.padding(14.dp),
-        ) {
-            // Zone 1: Chat Messages Preview
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    LoomText(
-                        text = "CHAT PREVIEW",
-                        style = PocketLmTypography.labelSmall,
-                        color = LoomTheme.colors.primary,
-                    )
-                    LoomText(
-                        text = String.format(Locale.ROOT, "%.1f sp · %.2fx", chatSize, chatSpacing),
-                        style = PocketLmTypography.labelSmall,
-                        color = LoomTheme.colors.onSurfaceVariant,
-                    )
-                }
-
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    LoomSurface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = LoomTheme.colors.primaryContainer.copy(alpha = 0.55f),
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    ) {
-                        LoomText(
-                            text = "How will replies read?",
-                            style = chatBodyStyle,
-                            color = LoomTheme.colors.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-
-                Column {
-                    LoomText(
-                        text = "Assistant Heading",
-                        style = chatHeadingStyle,
-                        color = LoomTheme.colors.onSurface,
-                    )
-                    LoomText(
-                        text = "Streaming prose keeps this exact line spacing without jumping.",
-                        style = chatBodyStyle,
-                        color = LoomTheme.colors.onSurface,
-                    )
-                }
-            }
-
-            LoomHorizontalDivider()
-
-            // Zone 2: App UI (Outside Chat) Preview
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    LoomText(
-                        text = "APP UI PREVIEW",
-                        style = PocketLmTypography.labelSmall,
-                        color = LoomTheme.colors.secondary,
-                    )
-                    LoomText(
-                        text = String.format(
-                            Locale.ROOT,
-                            "%.1f sp",
-                            tuning.uiFontSizeSp,
-                        ),
-                        style = PocketLmTypography.labelSmall,
-                        color = LoomTheme.colors.onSurfaceVariant,
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        LoomText(
-                            text = "Runtime Controls",
-                            style = uiTypo.titleSmall,
-                            color = LoomTheme.colors.onSurface,
-                        )
-                        LoomText(
-                            text = "Top bar, sheets, menus, and buttons scale independently.",
-                            style = uiTypo.bodySmall,
-                            color = LoomTheme.colors.onSurfaceVariant,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    LoomSurface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = LoomTheme.colors.surfaceContainerHighest,
-                    ) {
-                        LoomText(
-                            text = "GPU Active",
-                            style = uiTypo.labelMedium,
-                            color = LoomTheme.colors.primary,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

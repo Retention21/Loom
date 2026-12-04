@@ -104,8 +104,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
 
     var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
 
-    var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
-
     BackHandler(
         enabled = drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet,
     ) {
@@ -119,13 +117,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     }
 
     BackHandler(
-        enabled = !(drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
-    ) {
-        showExitConfirmation = true
-    }
-
-    BackHandler(
-        enabled = !(drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
+        enabled = !showExitConfirmation && !(drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
     ) {
         showExitConfirmation = true
     }
@@ -355,7 +347,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                 }
             },
             dismissButton = {
-                LoomTextButton(onClick = { showExitConfirmation = false }) {
+                LoomTextButton(
+                    onClick = { showExitConfirmation = false },
+                    modifier = Modifier.testTag("cancel_exit_button"),
+                ) {
                     LoomText("Stay", style = LoomTheme.typography.labelLarge)
                 }
             },

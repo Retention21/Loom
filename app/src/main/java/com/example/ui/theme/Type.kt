@@ -125,37 +125,10 @@ fun scaledLoomTypography(
 
     fun TextStyle.scaled(): TextStyle {
         val scaledSp = (fontSize.value * scale).sp
+        val scaledLineHeightSp = (lineHeight.value * scale).sp
         return copy(
             fontSize = scaledSp,
-            lineHeight = (scaledSp.value * 1.42f).sp,
-        )
-    }
-
-    return LoomTypography(
-        headlineMedium = PocketLmTypography.headlineMedium.scaled(),
-        titleLarge = PocketLmTypography.titleLarge.scaled(),
-        titleMedium = PocketLmTypography.titleMedium.scaled(),
-        titleSmall = PocketLmTypography.titleSmall.scaled(),
-        bodyLarge = PocketLmTypography.bodyLarge.scaled(),
-        bodyMedium = PocketLmTypography.bodyMedium.scaled(),
-        bodySmall = PocketLmTypography.bodySmall.scaled(),
-        labelLarge = PocketLmTypography.labelLarge.scaled(),
-        labelMedium = PocketLmTypography.labelMedium.scaled(),
-        labelSmall = PocketLmTypography.labelSmall.scaled(),
-    )
-}
-
-fun scaledLoomTypography(
-    uiFontSizeSp: Float = 14f,
-): LoomTypography {
-    val safeFontSize = uiFontSizeSp.coerceIn(12f, 18f)
-    val scale = safeFontSize / 14f
-
-    fun TextStyle.scaled(): TextStyle {
-        val scaledSp = (fontSize.value * scale).sp
-        return copy(
-            fontSize = scaledSp,
-            lineHeight = (scaledSp.value * 1.42f).sp,
+            lineHeight = scaledLineHeightSp,
         )
     }
 

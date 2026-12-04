@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -51,6 +52,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ChatUiState(
     val activeConversationId: Long? = null,
@@ -486,32 +488,40 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
             // Cleanly stop & persist whatever partial output arrived
         } catch (e: Exception) {
             errorMsg = e.message ?: "Inference error."
-        } finally {
-            _uiState.update { it.copy(isGenerating = false, streamingContent = "") }
         }
 
         if (errorMsg != null) {
             _snackbarEvents.tryEmit(errorMsg)
         }
 
-        val rawFinal = replyBuffer.toString().trim()
-        val persistedReply = if (tuning.enableThinkingMode) {
-            rawFinal
-        } else {
-            ThoughtParser.stripThinkingTags(rawFinal)
+        var didPersistReply = false
+        withContext(NonCancellable) {
+            try {
+                val rawFinal = replyBuffer.toString().trim()
+                val persistedReply = if (tuning.enableThinkingMode) {
+                    rawFinal
+                } else {
+                    ThoughtParser.stripThinkingTags(rawFinal)
+                }
+                if (persistedReply.isNotEmpty()) {
+                    val stats = telemetry.value
+                    repository.addMessage(
+                        conversationId = convId,
+                        role = MessageRole.ASSISTANT,
+                        content = persistedReply,
+                        tokensPerSecond = stats.tokensPerSecond,
+                        timeToFirstTokenMs = stats.timeToFirstTokenMs,
+                        engineLabel = stats.engineLabel,
+                    )
+                    repository.incrementTurnCount(convId)
+                    didPersistReply = true
+                }
+            } finally {
+                _uiState.update { it.copy(isGenerating = false, streamingContent = "") }
+            }
         }
-        if (persistedReply.isNotEmpty()) {
-            val stats = telemetry.value
-            repository.addMessage(
-                conversationId = convId,
-                role = MessageRole.ASSISTANT,
-                content = persistedReply,
-                tokensPerSecond = stats.tokensPerSecond,
-                timeToFirstTokenMs = stats.timeToFirstTokenMs,
-                engineLabel = stats.engineLabel,
-            )
-            repository.incrementTurnCount(convId)
 
+        if (didPersistReply) {
             val updatedConv = repository.getConversation(convId)
             val shouldAutoLore = LorebookEngineHelper.isExplicitLoreUpdateCommand(userPrompt) ||
                 (updatedConv != null &&

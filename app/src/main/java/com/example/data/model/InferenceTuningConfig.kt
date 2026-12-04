@@ -20,8 +20,6 @@ const val CHAT_LINE_SPACING_MIN: Float = 1.1f
 const val CHAT_LINE_SPACING_MAX: Float = 2.0f
 const val UI_FONT_SIZE_MIN_SP: Float = 12f
 const val UI_FONT_SIZE_MAX_SP: Float = 18f
-const val UI_FONT_SIZE_MIN_SP: Float = 12f
-const val UI_FONT_SIZE_MAX_SP: Float = 18f
 
 data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
