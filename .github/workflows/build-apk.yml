@@ -32,6 +32,36 @@ jobs:
         with:
           gradle-version: current
 
+      - name: Prepare release signing keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            {
+              echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD"
+              echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+          elif [ ! -f my-upload-key.jks ]; then
+            EPHEMERAL_PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$EPHEMERAL_PASS"
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass "$EPHEMERAL_PASS" \
+              -alias upload \
+              -keypass "$EPHEMERAL_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Loom CI,O=Loom,C=US"
+            {
+              echo "STORE_PASSWORD=$EPHEMERAL_PASS"
+              echo "KEY_PASSWORD=$EPHEMERAL_PASS"
+            } >> "$GITHUB_ENV"
+          fi
+
       - name: Build Release APK
         run: gradle assembleRelease --no-daemon
 
@@ -39,5 +69,5 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: Loom-release-apk
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
