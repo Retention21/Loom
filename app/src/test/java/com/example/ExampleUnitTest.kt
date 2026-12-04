@@ -93,13 +93,10 @@ class ExampleUnitTest {
         assertEquals(16f, defaults.chatFontSizeSp, 0.01f)
         assertEquals(1.5f, defaults.chatLineSpacingMultiplier, 0.01f)
         assertEquals(14f, defaults.uiFontSizeSp, 0.01f)
-        assertEquals(1.45f, defaults.uiLineSpacingMultiplier, 0.01f)
         val scaledTypo = com.example.ui.theme.scaledLoomTypography(
             uiFontSizeSp = 18f,
-            uiLineSpacingMultiplier = 1.8f,
         )
         assertEquals(18f, scaledTypo.bodyMedium.fontSize.value, 0.05f)
-        assertEquals(18f * 1.8f, scaledTypo.bodyMedium.lineHeight.value, 0.05f)
         assertFalse(defaults.copy(lineDisplayDurationMs = 0).isSweepEffectivelyEnabled)
         assertTrue(defaults.copy(lineDisplayDurationMs = 0).isLinePacingUnthrottled)
         assertEquals(0, defaults.copy(lineDisplayDurationMs = 0).derivedWordSweepDurationMs)

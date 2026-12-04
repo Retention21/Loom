@@ -19,8 +19,6 @@ import com.example.data.model.LINE_DISPLAY_DURATION_MAX_MS
 import com.example.data.model.LINE_DISPLAY_DURATION_MIN_MS
 import com.example.data.model.UI_FONT_SIZE_MAX_SP
 import com.example.data.model.UI_FONT_SIZE_MIN_SP
-import com.example.data.model.UI_LINE_SPACING_MAX
-import com.example.data.model.UI_LINE_SPACING_MIN
 import com.example.llm.CpuTopologyHelper
 import com.example.llm.SocCapabilityDetector
 import com.example.ui.theme.ThemePreference
@@ -54,7 +52,6 @@ class TuningPreferencesStore(private val context: Context) {
         val CHAT_FONT_SIZE_SP = floatPreferencesKey("chat_font_size_sp")
         val CHAT_LINE_SPACING_MULTIPLIER = floatPreferencesKey("chat_line_spacing_multiplier")
         val UI_FONT_SIZE_SP = floatPreferencesKey("ui_font_size_sp")
-        val UI_LINE_SPACING_MULTIPLIER = floatPreferencesKey("ui_line_spacing_multiplier")
         val SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
         val LOREBOOK_INTERVAL_N = intPreferencesKey("lorebook_interval_n")
         val LOREBOOK_BUDGET = intPreferencesKey("lorebook_token_budget")
@@ -104,8 +101,6 @@ class TuningPreferencesStore(private val context: Context) {
                 .coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX),
             uiFontSizeSp = (prefs[Keys.UI_FONT_SIZE_SP] ?: 14f)
                 .coerceIn(UI_FONT_SIZE_MIN_SP, UI_FONT_SIZE_MAX_SP),
-            uiLineSpacingMultiplier = (prefs[Keys.UI_LINE_SPACING_MULTIPLIER] ?: 1.45f)
-                .coerceIn(UI_LINE_SPACING_MIN, UI_LINE_SPACING_MAX),
             systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                 ?: "You are a concise, helpful, offline local assistant.",
             lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 50,
@@ -149,8 +144,6 @@ class TuningPreferencesStore(private val context: Context) {
                 .coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX)
             prefs[Keys.UI_FONT_SIZE_SP] = updated.uiFontSizeSp
                 .coerceIn(UI_FONT_SIZE_MIN_SP, UI_FONT_SIZE_MAX_SP)
-            prefs[Keys.UI_LINE_SPACING_MULTIPLIER] = updated.uiLineSpacingMultiplier
-                .coerceIn(UI_LINE_SPACING_MIN, UI_LINE_SPACING_MAX)
             prefs[Keys.SYSTEM_PROMPT] = updated.systemPrompt
             prefs[Keys.LOREBOOK_INTERVAL_N] = updated.lorebookAutoIntervalN
             prefs[Keys.LOREBOOK_BUDGET] = updated.lorebookTokenBudget

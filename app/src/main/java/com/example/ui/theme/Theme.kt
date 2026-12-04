@@ -173,7 +173,6 @@ fun PocketLmTheme(
     themePreference: ThemePreference = ThemePreference.SYSTEM,
     customSeedHex: String = "",
     uiFontSizeSp: Float = 14f,
-    uiLineSpacingMultiplier: Float = 1.45f,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themePreference) {
@@ -215,10 +214,9 @@ fun PocketLmTheme(
         )
     }
 
-    val typography = remember(uiFontSizeSp, uiLineSpacingMultiplier) {
+    val typography = remember(uiFontSizeSp) {
         scaledLoomTypography(
             uiFontSizeSp = uiFontSizeSp,
-            uiLineSpacingMultiplier = uiLineSpacingMultiplier,
         )
     }
 

@@ -36,7 +36,6 @@ class ExampleRobolectricTest {
     composeTestRule.setContent {
       PocketLmTheme(
         uiFontSizeSp = 17f,
-        uiLineSpacingMultiplier = 1.75f,
       ) {
         Column {
           RichMarkdownContent(

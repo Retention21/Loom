@@ -29,6 +29,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import com.example.data.model.ModelRole
 import com.example.ui.components.AppDrawerContent
 import com.example.ui.components.BenchmarkSheet
@@ -36,14 +38,19 @@ import com.example.ui.components.ChatMessageList
 import com.example.ui.components.ChatTopBar
 import com.example.ui.components.ComposerBar
 import com.example.ui.components.EmptyChatView
+import com.example.ui.components.LoomAlertDialog
+import com.example.ui.components.LoomButton
 import com.example.ui.components.LoomModalDrawer
 import com.example.ui.components.LoomScaffold
 import com.example.ui.components.LoomSnackbarHost
 import com.example.ui.components.LoomSnackbarHostState
+import com.example.ui.components.LoomText
+import com.example.ui.components.LoomTextButton
 import com.example.ui.components.LorebookSheet
 import com.example.ui.components.ModelAndTuningSheet
 import com.example.ui.components.TechnicalLogsSheet
 import com.example.ui.components.TelemetryStrip
+import com.example.ui.theme.LoomTheme
 
 @Composable
 fun ChatScreen(viewModel: PocketLmViewModel) {
@@ -95,6 +102,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
         }
     }
 
+    var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
+
+    var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
+
     BackHandler(
         enabled = drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet,
     ) {
@@ -105,6 +116,18 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             showLorebookSheet -> showLorebookSheet = false
             drawerOpen -> drawerOpen = false
         }
+    }
+
+    BackHandler(
+        enabled = !(drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
+    ) {
+        showExitConfirmation = true
+    }
+
+    BackHandler(
+        enabled = !(drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
+    ) {
+        showExitConfirmation = true
     }
 
     LoomModalDrawer(
@@ -311,6 +334,31 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     if (showTechnicalLogsSheet) {
         TechnicalLogsSheet(
             onDismiss = { showTechnicalLogsSheet = false },
+        )
+    }
+
+    if (showExitConfirmation) {
+        val context = LocalContext.current
+        LoomAlertDialog(
+            onDismissRequest = { showExitConfirmation = false },
+            title = { LoomText("Exit Loom?", style = LoomTheme.typography.titleLarge) },
+            text = { LoomText("Are you sure you want to exit the application?", style = LoomTheme.typography.bodyMedium) },
+            confirmButton = {
+                LoomButton(
+                    onClick = {
+                        showExitConfirmation = false
+                        (context as? android.app.Activity)?.finish()
+                    },
+                    modifier = Modifier.testTag("confirm_exit_button"),
+                ) {
+                    LoomText("Exit", style = LoomTheme.typography.labelLarge)
+                }
+            },
+            dismissButton = {
+                LoomTextButton(onClick = { showExitConfirmation = false }) {
+                    LoomText("Stay", style = LoomTheme.typography.labelLarge)
+                }
+            },
         )
     }
 }
