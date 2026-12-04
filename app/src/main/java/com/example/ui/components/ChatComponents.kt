@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.ChatMessageEntity
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
+import com.example.data.model.SweepRevealStyle
 import com.example.llm.ActiveModelState
 import com.example.llm.ThoughtParser
 import com.example.ui.theme.LoomTheme
@@ -329,7 +330,10 @@ fun ChatMessageList(
     isGenerating: Boolean,
     enableThinkingMode: Boolean,
     enableSweep: Boolean = false,
+    sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
     sweepDurationMs: Int = 220,
+    sweepEdgeSoftness: Float = 0.24f,
+    sweepShimmerIntensity: Float = 0.65f,
     sweepBlurRadiusDp: Float = 3.5f,
     sweepInactiveOpacity: Float = 0.0f,
     scrollToBottomNonce: Int = 0,
@@ -393,7 +397,10 @@ fun ChatMessageList(
                 enableThinkingMode = enableThinkingMode,
                 isGenerating = isGenerating,
                 enableSweep = enableSweep,
+                sweepRevealStyle = sweepRevealStyle,
                 sweepDurationMs = sweepDurationMs,
+                sweepEdgeSoftness = sweepEdgeSoftness,
+                sweepShimmerIntensity = sweepShimmerIntensity,
                 sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
                 onRequestEdit = if (msg.role == MessageRole.USER) {
@@ -409,7 +416,10 @@ fun ChatMessageList(
                     streamingContent = streamingContent,
                     enableThinkingMode = enableThinkingMode,
                     enableSweep = enableSweep,
+                    sweepRevealStyle = sweepRevealStyle,
                     sweepDurationMs = sweepDurationMs,
+                    sweepEdgeSoftness = sweepEdgeSoftness,
+                    sweepShimmerIntensity = sweepShimmerIntensity,
                     sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
                 )
@@ -434,7 +444,10 @@ private fun StreamingAssistantRow(
     streamingContent: String,
     enableThinkingMode: Boolean,
     enableSweep: Boolean,
+    sweepRevealStyle: SweepRevealStyle,
     sweepDurationMs: Int,
+    sweepEdgeSoftness: Float,
+    sweepShimmerIntensity: Float,
     sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
@@ -448,7 +461,10 @@ private fun StreamingAssistantRow(
         isGenerating = true,
         isStreamingRow = true,
         enableSweep = enableSweep,
+        sweepRevealStyle = sweepRevealStyle,
         sweepDurationMs = sweepDurationMs,
+        sweepEdgeSoftness = sweepEdgeSoftness,
+        sweepShimmerIntensity = sweepShimmerIntensity,
         sweepBlurRadiusDp = sweepBlurRadiusDp,
         sweepInactiveOpacity = sweepInactiveOpacity,
         onRequestEdit = null,
@@ -467,7 +483,10 @@ private fun MessageItemRow(
     isGenerating: Boolean,
     isStreamingRow: Boolean = false,
     enableSweep: Boolean = false,
+    sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
     sweepDurationMs: Int = 220,
+    sweepEdgeSoftness: Float = 0.24f,
+    sweepShimmerIntensity: Float = 0.65f,
     sweepBlurRadiusDp: Float = 3.5f,
     sweepInactiveOpacity: Float = 0.0f,
     onRequestEdit: (() -> Unit)? = null,
@@ -565,7 +584,10 @@ private fun MessageItemRow(
                         enableThinkingMode = enableThinkingMode,
                         isStreamingRow = isStreamingRow,
                         enableSweep = enableSweep,
+                        sweepRevealStyle = sweepRevealStyle,
                         sweepDurationMs = sweepDurationMs,
+                        sweepEdgeSoftness = sweepEdgeSoftness,
+                        sweepShimmerIntensity = sweepShimmerIntensity,
                         sweepBlurRadiusDp = sweepBlurRadiusDp,
                         sweepInactiveOpacity = sweepInactiveOpacity,
                     )
@@ -662,7 +684,10 @@ private fun FormattedAssistantContent(
     enableThinkingMode: Boolean,
     isStreamingRow: Boolean,
     enableSweep: Boolean,
+    sweepRevealStyle: SweepRevealStyle,
     sweepDurationMs: Int,
+    sweepEdgeSoftness: Float,
+    sweepShimmerIntensity: Float,
     sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
@@ -736,7 +761,10 @@ private fun FormattedAssistantContent(
                     markdown = displayBody.ifEmpty { "..." },
                     isStreamingRow = isStreamingRow,
                     enableSweep = enableSweep,
+                    sweepRevealStyle = sweepRevealStyle,
                     sweepDurationMs = sweepDurationMs,
+                    sweepEdgeSoftness = sweepEdgeSoftness,
+                    sweepShimmerIntensity = sweepShimmerIntensity,
                     sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
                 )

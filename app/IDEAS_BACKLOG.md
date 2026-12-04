@@ -12,14 +12,15 @@ Use this file to collect feature requests, performance ideas, and UX enhancement
 - [x] **FlashAttention / Blocked PagedAttention**: Explicit FlashAttention mode control (`Auto / On / Off`) wired into GGUF model initialization to reduce long-context attention RAM overhead.
 - [x] **Rich Text Formatting Support**: Add comprehensive support for varied text formatting and stylized texts (headings, bold, italics, bold-italic, strikethrough, inline code, links, bullet/numbered lists, blockquotes, horizontal rules, and fenced code blocks) so markdown formatting renders natively.
 - [x] **Conditional Function Call & Tool Stripping**: Real-time nested `<tool_call>` / `<function=...>` / `<parameter=...>` stripping and explicit no-tool system guidance whenever thinking mode is turned off.
+- [x] **Strict 120Hz / 60Hz Display Refresh Rate Engine**: Enforce deterministic 120Hz (or panel maximum) during idle/scrolling/browsing and drop strictly to 60Hz only during active token generation to prevent thermal/memory-bandwidth throttling.
+- [x] **Streamlined 3-Tab Model & Tuning Architecture**: Restructure `ModelAndTuningSheet` into clean top-level tabs (`Models & Engine`, `Tuning & Sampling`, `Advanced`) to eliminate nested accordion clutter.
+- [x] **Back-Only Modal Dismissal Guarantee**: Enforce that all application windows, bottom sheets, and dialogs dismiss exclusively via the physical/system back button (`BackHandler`), preventing accidental dismissal on outer scrim taps or vertical drag gestures.
+- [x] **Word Sweep Left-to-Right Reveal Variations & Polish**: Added GPU-composited **Sliding Curtain** (`BlendMode.DstIn` horizontal alpha mask with configurable edge softness), directional **Shimmer Gradient** (`BlendMode.SrcAtop` highlight band), and **GPU Blur** styles alongside a looping **Live Preview** card with a manual **Replay** button inside Tuning & Sampling.
 
 ---
 
 ## Backlog Items & New Ideas
-- [ ] **Word Sweep Left-to-Right Reveal Variations & Polish**: Add granular customization for word sweep reveal styles (e.g. GPU blur radius vs. alphabetic sliding curtains vs. directional shimmer gradients) with live preview feedback in the tuning sheet.
-- [ ] **Strict 120Hz / 60Hz Display Refresh Rate Engine**: Enforce deterministic 120Hz (or panel maximum) during idle/scrolling/browsing and drop strictly to 60Hz (or model generation cadence) only during active token generation to prevent thermal/memory-bandwidth throttling.
-- [ ] **Streamlined 3-Tab Model & Tuning Architecture**: Restructure `ModelAndTuningSheet` into clean top-level tabs (`Models & Engine`, `Tuning & Sampling`, `Advanced`) to eliminate nested accordion clutter.
-- [ ] **Back-Only Modal Dismissal Guarantee**: Enforce that all application windows, bottom sheets, and dialogs dismiss exclusively via the physical/system back button (`BackHandler`), preventing accidental dismissal on outer scrim taps or vertical drag gestures.
+_All backlog items completed! Share new ideas anytime._
 
 ---
 

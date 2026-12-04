@@ -13,6 +13,7 @@ import com.example.data.model.FlashAttentionMode
 import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.STREAM_PACE_MAX_VALUE
 import com.example.data.model.STREAM_PACE_MIN_TPS
+import com.example.data.model.SweepRevealStyle
 import com.example.llm.CpuTopologyHelper
 import com.example.llm.SocCapabilityDetector
 import com.example.ui.theme.ThemePreference
@@ -43,7 +44,10 @@ class TuningPreferencesStore(private val context: Context) {
         val ENABLE_BUFFERED_STREAMING = booleanPreferencesKey("enable_buffered_streaming")
         val STREAMING_PACE_TPS = floatPreferencesKey("streaming_pace_tps")
         val ENABLE_SWEEP_ANIMATION = booleanPreferencesKey("enable_sweep_animation")
+        val SWEEP_REVEAL_STYLE = stringPreferencesKey("sweep_reveal_style")
         val SWEEP_DURATION_MS = intPreferencesKey("sweep_duration_ms")
+        val SWEEP_EDGE_SOFTNESS = floatPreferencesKey("sweep_edge_softness")
+        val SWEEP_SHIMMER_INTENSITY = floatPreferencesKey("sweep_shimmer_intensity")
         val SWEEP_BLUR_RADIUS_DP = floatPreferencesKey("sweep_blur_radius_dp")
         val SWEEP_INACTIVE_OPACITY = floatPreferencesKey("sweep_inactive_opacity")
         val SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
@@ -67,6 +71,10 @@ class TuningPreferencesStore(private val context: Context) {
             runCatching { FlashAttentionMode.valueOf(it) }.getOrNull()
         } ?: FlashAttentionMode.AUTO
 
+        val sweepStyle = prefs[Keys.SWEEP_REVEAL_STYLE]?.let {
+            runCatching { SweepRevealStyle.valueOf(it) }.getOrNull()
+        } ?: SweepRevealStyle.SLIDING_CURTAIN
+
         return InferenceTuningConfig(
             chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
             lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
@@ -89,7 +97,10 @@ class TuningPreferencesStore(private val context: Context) {
             streamingPaceTokensPerSec = (prefs[Keys.STREAMING_PACE_TPS] ?: 18f)
                 .coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE),
             enableSweepAnimation = prefs[Keys.ENABLE_SWEEP_ANIMATION] ?: true,
+            sweepRevealStyle = sweepStyle,
             sweepDurationMs = (prefs[Keys.SWEEP_DURATION_MS] ?: 220).coerceIn(80, 600),
+            sweepEdgeSoftness = (prefs[Keys.SWEEP_EDGE_SOFTNESS] ?: 0.24f).coerceIn(0.05f, 0.50f),
+            sweepShimmerIntensity = (prefs[Keys.SWEEP_SHIMMER_INTENSITY] ?: 0.65f).coerceIn(0.15f, 1.0f),
             sweepBlurRadiusDp = (prefs[Keys.SWEEP_BLUR_RADIUS_DP] ?: 3.5f).coerceIn(0f, 8f),
             sweepInactiveOpacity = (prefs[Keys.SWEEP_INACTIVE_OPACITY] ?: 0.0f).coerceIn(0f, 0.6f),
             systemPrompt = prefs[Keys.SYSTEM_PROMPT]
@@ -129,7 +140,10 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.STREAMING_PACE_TPS] = updated.streamingPaceTokensPerSec
                 .coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE)
             prefs[Keys.ENABLE_SWEEP_ANIMATION] = updated.enableSweepAnimation
+            prefs[Keys.SWEEP_REVEAL_STYLE] = updated.sweepRevealStyle.name
             prefs[Keys.SWEEP_DURATION_MS] = updated.sweepDurationMs.coerceIn(80, 600)
+            prefs[Keys.SWEEP_EDGE_SOFTNESS] = updated.sweepEdgeSoftness.coerceIn(0.05f, 0.50f)
+            prefs[Keys.SWEEP_SHIMMER_INTENSITY] = updated.sweepShimmerIntensity.coerceIn(0.15f, 1.0f)
             prefs[Keys.SWEEP_BLUR_RADIUS_DP] = updated.sweepBlurRadiusDp.coerceIn(0f, 8f)
             prefs[Keys.SWEEP_INACTIVE_OPACITY] = updated.sweepInactiveOpacity.coerceIn(0f, 0.6f)
             prefs[Keys.SYSTEM_PROMPT] = updated.systemPrompt

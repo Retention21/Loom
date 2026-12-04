@@ -17,6 +17,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+import com.example.data.model.SweepRevealStyle
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class ExampleRobolectricTest {
@@ -32,7 +34,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `rich markdown and sweep reveal render cleanly on Compose Foundation`() {
+  fun `rich markdown and sweep reveal styles render cleanly on Compose Foundation`() {
     composeTestRule.setContent {
       PocketLmTheme {
         Column {
@@ -49,9 +51,23 @@ class ExampleRobolectricTest {
             """.trimIndent(),
             isStreamingRow = true,
             enableSweep = true,
+            sweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
             sweepDurationMs = 200,
+            sweepEdgeSoftness = 0.24f,
+            sweepShimmerIntensity = 0.65f,
             sweepBlurRadiusDp = 3.5f,
             sweepInactiveOpacity = 0.0f,
+          )
+          RichMarkdownContent(
+            markdown = "Directional shimmer preview line.",
+            isStreamingRow = true,
+            enableSweep = true,
+            sweepRevealStyle = SweepRevealStyle.SHIMMER_GRADIENT,
+            sweepDurationMs = 220,
+            sweepEdgeSoftness = 0.30f,
+            sweepShimmerIntensity = 0.80f,
+            sweepBlurRadiusDp = 0f,
+            sweepInactiveOpacity = 0.1f,
           )
           LoomSwitch(checked = true, onCheckedChange = {})
           LoomSlider(value = 0.5f, onValueChange = {}, valueRange = 0f..1f)

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ImportedModelEntity
@@ -41,6 +45,7 @@ import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 import com.example.data.model.STREAM_PACE_MAX_VALUE
 import com.example.data.model.STREAM_PACE_MIN_TPS
+import com.example.data.model.SweepRevealStyle
 import com.example.llm.ActiveModelState
 import com.example.llm.ContextRamPredictor
 import com.example.llm.CpuTopologyHelper
@@ -745,11 +750,11 @@ private fun TuningTabContent(
 
         val paceAllowsSweep = tuning.enableBufferedStreaming && !tuning.isStreamingPaceUnthrottled
         CompactSwitchRow(
-            title = "Word Reveal Blur Sweep (GPU)",
+            title = "Word Reveal Sweep (GPU)",
             valueLabel = if (!paceAllowsSweep) {
                 "Requires Pace"
             } else if (tuning.enableSweepAnimation) {
-                "GPU Blur"
+                tuning.sweepRevealStyle.label
             } else {
                 "Off"
             },
@@ -758,8 +763,8 @@ private fun TuningTabContent(
             onCheckedChange = { checked -> onUpdateTuning { it.copy(enableSweepAnimation = checked) } },
             onShowInfo = {
                 infoDialog = TuningInfoDialogData(
-                    title = "Word Reveal Blur Sweep (GPU)",
-                    body = "Requires Buffered Stream Pace (1–60 tok/s). Buffers at least one full word before reveal and gently slows pacing when the word buffer runs low so GPU blur + alpha transitions stay fluid with zero CPU relayouts.",
+                    title = "Left-to-Right Word Reveal Sweep",
+                    body = "Requires Buffered Stream Pace (1–60 tok/s). Uses GPU-composited horizontal alpha masks (Sliding Curtain), directional glyph highlights (Shimmer), or API 31+ GPU Blur so incoming words glide smoothly with zero decode overhead.",
                 )
             },
             modifier = Modifier.testTag("sweep_animation_switch"),
@@ -767,11 +772,23 @@ private fun TuningTabContent(
 
         if (!paceAllowsSweep) {
             LoomText(
-                text = "Turn on Buffered Stream Pace (below Max) to activate GPU blur sweep.",
+                text = "Turn on Buffered Stream Pace (below Max) to activate GPU word sweep.",
                 style = LoomTheme.typography.bodySmall,
                 color = LoomTheme.colors.onSurfaceVariant,
             )
         } else if (tuning.enableSweepAnimation) {
+            LoomSegmentedRow(
+                items = SweepRevealStyle.entries.map { it.label },
+                selectedIndex = SweepRevealStyle.entries.indexOf(tuning.sweepRevealStyle).coerceAtLeast(0),
+                onSelect = { idx ->
+                    val chosen = SweepRevealStyle.entries[idx]
+                    onUpdateTuning { it.copy(sweepRevealStyle = chosen) }
+                },
+                testTags = SweepRevealStyle.entries.map { "sweep_style_${it.name.lowercase()}" },
+            )
+
+            SweepLivePreviewCard(tuning = tuning)
+
             LabeledSliderRow(
                 label = "Sweep Duration",
                 valueText = "${tuning.sweepDurationMs} ms",
@@ -784,17 +801,51 @@ private fun TuningTabContent(
                 onShowInfo = null,
                 sliderTag = "sweep_duration_slider",
             )
-            LabeledSliderRow(
-                label = "GPU Blur Radius (API 31+)",
-                valueText = String.format(Locale.ROOT, "%.1f dp", tuning.sweepBlurRadiusDp),
-                value = tuning.sweepBlurRadiusDp,
-                onValueChange = { v ->
-                    onUpdateTuning { it.copy(sweepBlurRadiusDp = v.coerceIn(0f, 8f)) }
-                },
-                valueRange = 0f..8f,
-                onShowInfo = null,
-                sliderTag = "sweep_blur_slider",
-            )
+
+            if (tuning.sweepRevealStyle == SweepRevealStyle.SLIDING_CURTAIN ||
+                tuning.sweepRevealStyle == SweepRevealStyle.SHIMMER_GRADIENT
+            ) {
+                LabeledSliderRow(
+                    label = "Curtain Edge Softness",
+                    valueText = "${(tuning.sweepEdgeSoftness * 100).roundToInt()}%",
+                    value = tuning.sweepEdgeSoftness,
+                    onValueChange = { v ->
+                        onUpdateTuning { it.copy(sweepEdgeSoftness = v.coerceIn(0.05f, 0.50f)) }
+                    },
+                    valueRange = 0.05f..0.50f,
+                    onShowInfo = null,
+                    sliderTag = "sweep_softness_slider",
+                )
+            }
+
+            if (tuning.sweepRevealStyle == SweepRevealStyle.SHIMMER_GRADIENT) {
+                LabeledSliderRow(
+                    label = "Shimmer Intensity",
+                    valueText = "${(tuning.sweepShimmerIntensity * 100).roundToInt()}%",
+                    value = tuning.sweepShimmerIntensity,
+                    onValueChange = { v ->
+                        onUpdateTuning { it.copy(sweepShimmerIntensity = v.coerceIn(0.15f, 1.0f)) }
+                    },
+                    valueRange = 0.15f..1.0f,
+                    onShowInfo = null,
+                    sliderTag = "sweep_shimmer_slider",
+                )
+            }
+
+            if (tuning.sweepRevealStyle == SweepRevealStyle.GPU_BLUR) {
+                LabeledSliderRow(
+                    label = "GPU Blur Radius (API 31+)",
+                    valueText = String.format(Locale.ROOT, "%.1f dp", tuning.sweepBlurRadiusDp),
+                    value = tuning.sweepBlurRadiusDp,
+                    onValueChange = { v ->
+                        onUpdateTuning { it.copy(sweepBlurRadiusDp = v.coerceIn(0f, 8f)) }
+                    },
+                    valueRange = 0f..8f,
+                    onShowInfo = null,
+                    sliderTag = "sweep_blur_slider",
+                )
+            }
+
             LabeledSliderRow(
                 label = "Start Opacity",
                 valueText = "${(tuning.sweepInactiveOpacity * 100).roundToInt()}%",
@@ -1321,5 +1372,130 @@ private fun LabeledSliderRow(
             valueRange = valueRange,
             modifier = if (sliderTag != null) Modifier.testTag(sliderTag) else Modifier,
         )
+    }
+}
+
+private val PREVIEW_SAMPLE_WORDS = listOf(
+    "Local ",
+    "neural ",
+    "kernels ",
+    "glide ",
+    "across ",
+    "crisp ",
+    "NType ",
+    "prose ",
+    "with ",
+    "zero ",
+    "overhead.",
+)
+
+@Composable
+private fun SweepLivePreviewCard(
+    tuning: InferenceTuningConfig,
+) {
+    var replayNonce by remember { mutableIntStateOf(0) }
+    var visibleWordCount by remember { mutableIntStateOf(1) }
+
+    LaunchedEffect(
+        replayNonce,
+        tuning.sweepRevealStyle,
+        tuning.streamingPaceTokensPerSec,
+        tuning.sweepDurationMs,
+    ) {
+        visibleWordCount = 1
+        val wordDelayMs = (1000f / tuning.streamingPaceTokensPerSec.coerceIn(3f, 24f))
+            .toLong()
+            .coerceIn(45L, 340L)
+        for (count in 2..PREVIEW_SAMPLE_WORDS.size) {
+            kotlinx.coroutines.delay(wordDelayMs)
+            visibleWordCount = count
+        }
+        kotlinx.coroutines.delay((tuning.sweepDurationMs + 950L).coerceAtLeast(1150L))
+        replayNonce++
+    }
+
+    val previewText = remember(visibleWordCount) {
+        AnnotatedString(PREVIEW_SAMPLE_WORDS.take(visibleWordCount).joinToString(""))
+    }
+
+    val styleDescriptor = when (tuning.sweepRevealStyle) {
+        SweepRevealStyle.SLIDING_CURTAIN -> "Curtain · ${(tuning.sweepEdgeSoftness * 100).roundToInt()}% edge"
+        SweepRevealStyle.SHIMMER_GRADIENT -> "Shimmer · ${(tuning.sweepShimmerIntensity * 100).roundToInt()}%"
+        SweepRevealStyle.GPU_BLUR -> "Blur · ${String.format(Locale.ROOT, "%.1f", tuning.sweepBlurRadiusDp)} dp"
+    }
+
+    LoomSurface(
+        shape = RoundedCornerShape(14.dp),
+        color = LoomTheme.colors.surfaceContainerHigh,
+        border = BorderStroke(1.dp, LoomTheme.colors.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("sweep_live_preview_card"),
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    LoomText(
+                        text = "LIVE PREVIEW",
+                        style = LoomTheme.typography.labelSmall,
+                        color = LoomTheme.colors.primary,
+                    )
+                    LoomText(
+                        text = styleDescriptor,
+                        style = LoomTheme.typography.labelMedium,
+                        color = LoomTheme.colors.onSurfaceVariant,
+                    )
+                }
+                LoomTextButton(
+                    onClick = { replayNonce++ },
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("sweep_preview_replay_button"),
+                ) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Refresh,
+                        contentDescription = "Replay preview",
+                        modifier = Modifier.size(16.dp),
+                        tint = LoomTheme.colors.primary,
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    LoomText(
+                        text = "Replay",
+                        style = LoomTheme.typography.labelLarge,
+                        color = LoomTheme.colors.primary,
+                    )
+                }
+            }
+
+            Box(
+                contentAlignment = Alignment.TopStart,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp),
+            ) {
+                key(replayNonce, tuning.sweepRevealStyle) {
+                    SweepRevealText(
+                        annotated = previewText,
+                        style = LoomTheme.typography.bodyMedium,
+                        color = LoomTheme.colors.onSurface,
+                        enableSweep = true,
+                        sweepRevealStyle = tuning.sweepRevealStyle,
+                        sweepDurationMs = tuning.sweepDurationMs,
+                        sweepEdgeSoftness = tuning.sweepEdgeSoftness,
+                        sweepShimmerIntensity = tuning.sweepShimmerIntensity,
+                        sweepBlurRadiusDp = tuning.sweepBlurRadiusDp,
+                        sweepInactiveOpacity = tuning.sweepInactiveOpacity,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
     }
 }

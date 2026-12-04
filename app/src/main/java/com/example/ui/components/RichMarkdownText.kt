@@ -27,10 +27,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
@@ -39,11 +44,53 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.example.data.model.SweepRevealStyle
 import com.example.ui.theme.LoomTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.util.MarkdownAnnotator
 import com.example.util.MarkdownBlock
 import com.example.util.MarkdownBlockParser
+import kotlin.math.PI
+import kotlin.math.sin
+
+internal data class CurtainMaskGeometry(
+    val startPx: Float,
+    val endPx: Float,
+    val shimmerStartPx: Float,
+    val shimmerEndPx: Float,
+    val shimmerAlpha: Float,
+)
+
+internal object SweepMaskMath {
+    fun computeCurtainGeometry(
+        progress: Float,
+        widthPx: Float,
+        edgeSoftness: Float,
+        shimmerIntensity: Float,
+    ): CurtainMaskGeometry {
+        val p = progress.coerceIn(0f, 1f)
+        val w = widthPx.coerceAtLeast(1f)
+        val s = edgeSoftness.coerceIn(0.05f, 0.50f)
+        // Travel lead from -s to (1 + s) so xStart = lead - s sweeps from -2s..1 and xEnd = lead + s sweeps from 0..1+2s.
+        val lead = -s + p * (1f + 2f * s)
+        val startPx = (lead - s) * w
+        val endPx = (lead + s) * w
+
+        val bandHalf = (s * 1.4f).coerceIn(0.18f, 0.55f)
+        val bandLead = -bandHalf + p * (1f + 2f * bandHalf)
+        val shimmerStartPx = (bandLead - bandHalf) * w
+        val shimmerEndPx = (bandLead + bandHalf) * w
+        val shimmerAlpha = (shimmerIntensity.coerceIn(0.15f, 1f) * sin(p * PI.toFloat())).coerceIn(0f, 1f)
+
+        return CurtainMaskGeometry(
+            startPx = startPx,
+            endPx = endPx,
+            shimmerStartPx = shimmerStartPx,
+            shimmerEndPx = shimmerEndPx,
+            shimmerAlpha = shimmerAlpha,
+        )
+    }
+}
 
 private data class LineWordSlices(
     val globalStartIndex: Int,
@@ -83,7 +130,10 @@ fun RichMarkdownContent(
     markdown: String,
     isStreamingRow: Boolean,
     enableSweep: Boolean,
+    sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
     sweepDurationMs: Int,
+    sweepEdgeSoftness: Float = 0.24f,
+    sweepShimmerIntensity: Float = 0.65f,
     sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
@@ -108,7 +158,10 @@ fun RichMarkdownContent(
                 block = block,
                 isTrailingActive = isTrailingActive,
                 enableSweep = enableSweep,
+                sweepRevealStyle = sweepRevealStyle,
                 sweepDurationMs = sweepDurationMs,
+                sweepEdgeSoftness = sweepEdgeSoftness,
+                sweepShimmerIntensity = sweepShimmerIntensity,
                 sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
             )
@@ -121,7 +174,10 @@ private fun MarkdownBlockItem(
     block: MarkdownBlock,
     isTrailingActive: Boolean,
     enableSweep: Boolean,
+    sweepRevealStyle: SweepRevealStyle,
     sweepDurationMs: Int,
+    sweepEdgeSoftness: Float,
+    sweepShimmerIntensity: Float,
     sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
 ) {
@@ -177,7 +233,10 @@ private fun MarkdownBlockItem(
                 style = headingStyle,
                 color = onSurface,
                 enableSweep = isTrailingActive && enableSweep,
+                sweepRevealStyle = sweepRevealStyle,
                 sweepDurationMs = sweepDurationMs,
+                sweepEdgeSoftness = sweepEdgeSoftness,
+                sweepShimmerIntensity = sweepShimmerIntensity,
                 sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
             )
@@ -208,7 +267,10 @@ private fun MarkdownBlockItem(
                     style = LoomTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic),
                     color = onSurfaceVariant,
                     enableSweep = isTrailingActive && enableSweep,
+                    sweepRevealStyle = sweepRevealStyle,
                     sweepDurationMs = sweepDurationMs,
+                    sweepEdgeSoftness = sweepEdgeSoftness,
+                    sweepShimmerIntensity = sweepShimmerIntensity,
                     sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
                 )
@@ -233,7 +295,10 @@ private fun MarkdownBlockItem(
                             style = LoomTheme.typography.bodyLarge,
                             color = onSurface,
                             enableSweep = isTrailingActive && idx == block.items.lastIndex && enableSweep,
+                            sweepRevealStyle = sweepRevealStyle,
                             sweepDurationMs = sweepDurationMs,
+                            sweepEdgeSoftness = sweepEdgeSoftness,
+                            sweepShimmerIntensity = sweepShimmerIntensity,
                             sweepBlurRadiusDp = sweepBlurRadiusDp,
                             sweepInactiveOpacity = sweepInactiveOpacity,
                             modifier = Modifier.weight(1f),
@@ -261,7 +326,10 @@ private fun MarkdownBlockItem(
                             style = LoomTheme.typography.bodyLarge,
                             color = onSurface,
                             enableSweep = isTrailingActive && idx == block.items.lastIndex && enableSweep,
+                            sweepRevealStyle = sweepRevealStyle,
                             sweepDurationMs = sweepDurationMs,
+                            sweepEdgeSoftness = sweepEdgeSoftness,
+                            sweepShimmerIntensity = sweepShimmerIntensity,
                             sweepBlurRadiusDp = sweepBlurRadiusDp,
                             sweepInactiveOpacity = sweepInactiveOpacity,
                             modifier = Modifier.weight(1f),
@@ -280,7 +348,10 @@ private fun MarkdownBlockItem(
                 style = LoomTheme.typography.bodyLarge,
                 color = onSurface,
                 enableSweep = isTrailingActive && enableSweep,
+                sweepRevealStyle = sweepRevealStyle,
                 sweepDurationMs = sweepDurationMs,
+                sweepEdgeSoftness = sweepEdgeSoftness,
+                sweepShimmerIntensity = sweepShimmerIntensity,
                 sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
             )
@@ -289,10 +360,14 @@ private fun MarkdownBlockItem(
 }
 
 /**
- * Lightweight GPU-accelerated word blur sweep:
+ * Lightweight GPU-accelerated word sweep renderer:
  * - Settled blocks and unthrottled mode render a single static [BasicText] (zero allocation).
- * - Active trailing word slices animate strictly inside [Modifier.graphicsLayer] via [Animatable]
- *   alpha + API 31+ GPU [BlurEffect], causing zero recompositions and zero relayouts per frame.
+ * - [SweepRevealStyle.SLIDING_CURTAIN]: Uses an offscreen GPU layer + horizontal [BlendMode.DstIn]
+ *   alpha wipe with configurable smooth gradient edge softness.
+ * - [SweepRevealStyle.SHIMMER_GRADIENT]: Pairs the left-to-right curtain wipe with a directional
+ *   [BlendMode.SrcAtop] luminous shimmer band locked cleanly to glyph strokes.
+ * - [SweepRevealStyle.GPU_BLUR]: Animates strictly inside [Modifier.graphicsLayer] via alpha
+ *   and API 31+ GPU [BlurEffect] with zero CPU relayouts per frame.
  */
 @Composable
 fun SweepRevealText(
@@ -300,12 +375,16 @@ fun SweepRevealText(
     style: TextStyle,
     color: Color,
     enableSweep: Boolean,
+    sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
     sweepDurationMs: Int,
+    sweepEdgeSoftness: Float = 0.24f,
+    sweepShimmerIntensity: Float = 0.65f,
     sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
     modifier: Modifier = Modifier,
 ) {
     val mergedStyle = remember(style, color) { style.copy(color = color) }
+    val shimmerAccent = LoomTheme.colors.primary
     if (!enableSweep || annotated.text.isBlank()) {
         BasicText(
             text = annotated,
@@ -322,6 +401,8 @@ fun SweepRevealText(
         mutableIntStateOf(if (totalWords > 3) totalWords else 0)
     }
     val durationMs = sweepDurationMs.coerceIn(80, 600)
+    val edgeSoftness = sweepEdgeSoftness.coerceIn(0.05f, 0.50f)
+    val shimmerIntensity = sweepShimmerIntensity.coerceIn(0.15f, 1.0f)
     val blurPx = with(LocalDensity.current) { sweepBlurRadiusDp.coerceIn(0f, 8f).dp.toPx() }
     val baseOpacity = sweepInactiveOpacity.coerceIn(0f, 0.6f)
 
@@ -343,7 +424,11 @@ fun SweepRevealText(
                                 slice = slice,
                                 style = mergedStyle,
                                 shouldAnimate = globalIdx >= initialCutoff,
+                                revealStyle = sweepRevealStyle,
                                 durationMs = durationMs,
+                                edgeSoftness = edgeSoftness,
+                                shimmerIntensity = shimmerIntensity,
+                                shimmerAccentColor = shimmerAccent,
                                 blurRadiusPx = blurPx,
                                 inactiveOpacity = baseOpacity,
                             )
@@ -405,7 +490,11 @@ private fun SweepWordLeaf(
     slice: AnnotatedString,
     style: TextStyle,
     shouldAnimate: Boolean,
+    revealStyle: SweepRevealStyle,
     durationMs: Int,
+    edgeSoftness: Float,
+    shimmerIntensity: Float,
+    shimmerAccentColor: Color,
     blurRadiusPx: Float,
     inactiveOpacity: Float,
 ) {
@@ -422,20 +511,88 @@ private fun SweepWordLeaf(
         )
     }
 
-    BasicText(
-        text = slice,
-        style = style,
-        modifier = Modifier.graphicsLayer {
-            val p = progress.value
-            alpha = inactiveOpacity + (1f - inactiveOpacity) * p
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadiusPx > 0.25f) {
-                val radius = (1f - p) * blurRadiusPx
-                renderEffect = if (radius > 0.25f) {
-                    BlurEffect(radius, radius, TileMode.Decal)
-                } else {
-                    null
-                }
+    when (revealStyle) {
+        SweepRevealStyle.GPU_BLUR -> {
+            BasicText(
+                text = slice,
+                style = style,
+                modifier = Modifier.graphicsLayer {
+                    val p = progress.value
+                    alpha = inactiveOpacity + (1f - inactiveOpacity) * p
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurRadiusPx > 0.25f) {
+                        val radius = (1f - p) * blurRadiusPx
+                        renderEffect = if (radius > 0.25f) {
+                            BlurEffect(radius, radius, TileMode.Decal)
+                        } else {
+                            null
+                        }
+                    }
+                },
+            )
+        }
+
+        SweepRevealStyle.SLIDING_CURTAIN,
+        SweepRevealStyle.SHIMMER_GRADIENT,
+        -> {
+            val shimmerPeakColor = remember(shimmerAccentColor) {
+                lerp(Color.White, shimmerAccentColor, 0.35f)
             }
-        },
-    )
+            BasicText(
+                text = slice,
+                style = style,
+                modifier = Modifier
+                    .graphicsLayer {
+                        compositingStrategy = if (progress.value < 0.999f) {
+                            CompositingStrategy.Offscreen
+                        } else {
+                            CompositingStrategy.Auto
+                        }
+                    }
+                    .drawWithContent {
+                        val p = progress.value
+                        if (p >= 0.999f) {
+                            drawContent()
+                            return@drawWithContent
+                        }
+
+                        drawContent()
+
+                        val geom = SweepMaskMath.computeCurtainGeometry(
+                            progress = p,
+                            widthPx = size.width,
+                            edgeSoftness = edgeSoftness,
+                            shimmerIntensity = shimmerIntensity,
+                        )
+                        val maskBrush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Black,
+                                Color.Black.copy(alpha = inactiveOpacity),
+                            ),
+                            startX = geom.startPx,
+                            endX = geom.endPx,
+                        )
+                        drawRect(
+                            brush = maskBrush,
+                            blendMode = BlendMode.DstIn,
+                        )
+
+                        if (revealStyle == SweepRevealStyle.SHIMMER_GRADIENT && geom.shimmerAlpha > 0.01f) {
+                            val shimmerBrush = Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    shimmerPeakColor.copy(alpha = geom.shimmerAlpha),
+                                    Color.Transparent,
+                                ),
+                                startX = geom.shimmerStartPx,
+                                endX = geom.shimmerEndPx,
+                            )
+                            drawRect(
+                                brush = shimmerBrush,
+                                blendMode = BlendMode.SrcAtop,
+                            )
+                        }
+                    },
+            )
+        }
+    }
 }

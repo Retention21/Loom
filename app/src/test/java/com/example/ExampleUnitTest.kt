@@ -594,4 +594,44 @@ class ExampleUnitTest {
         assertEquals(1024L, com.example.llm.TelemetryHelper.parseStatmVmRssMb("500000 262144 10000 10 0 100 0", 4096L))
         assertEquals(0L, com.example.llm.TelemetryHelper.parseStatmVmRssMb("invalid", 4096L))
     }
+
+    @Test
+    fun sweepMaskMath_sweepsCurtainCleanlyFromPreZeroToFullWidth() {
+        val cfg = com.example.data.model.InferenceTuningConfig()
+        assertEquals(com.example.data.model.SweepRevealStyle.SLIDING_CURTAIN, cfg.sweepRevealStyle)
+
+        val width = 200f
+        val softness = 0.25f
+        val start = com.example.ui.components.SweepMaskMath.computeCurtainGeometry(
+            progress = 0f,
+            widthPx = width,
+            edgeSoftness = softness,
+            shimmerIntensity = 0.8f,
+        )
+        // At p=0, endPx sits right at 0px so nothing is revealed prematurely
+        assertEquals(0f, start.endPx, 0.01f)
+        assertTrue(start.startPx < 0f)
+        assertEquals(0f, start.shimmerAlpha, 0.01f)
+
+        val mid = com.example.ui.components.SweepMaskMath.computeCurtainGeometry(
+            progress = 0.5f,
+            widthPx = width,
+            edgeSoftness = softness,
+            shimmerIntensity = 0.8f,
+        )
+        // At p=0.5, the gradient feather spans symmetrically around width / 2
+        assertEquals(width * 0.25f, mid.startPx, 0.01f)
+        assertEquals(width * 0.75f, mid.endPx, 0.01f)
+        assertEquals(0.8f, mid.shimmerAlpha, 0.01f)
+
+        val end = com.example.ui.components.SweepMaskMath.computeCurtainGeometry(
+            progress = 1f,
+            widthPx = width,
+            edgeSoftness = softness,
+            shimmerIntensity = 0.8f,
+        )
+        // At p=1, startPx reaches full width so every pixel is at 100% alpha
+        assertEquals(width, end.startPx, 0.01f)
+        assertTrue(end.endPx > width)
+    }
 }

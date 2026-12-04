@@ -14,6 +14,12 @@ const val DEFAULT_LOREBOOK_RULES: String =
 const val STREAM_PACE_MIN_TPS: Float = 1f
 const val STREAM_PACE_MAX_VALUE: Float = 61f
 
+enum class SweepRevealStyle(val label: String) {
+    SLIDING_CURTAIN("Curtain"),
+    SHIMMER_GRADIENT("Shimmer"),
+    GPU_BLUR("GPU Blur"),
+}
+
 data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
     val lorebookContextLength: Int = 1024,
@@ -33,12 +39,15 @@ data class InferenceTuningConfig(
     val topP: Float = 0.92f,
     val repetitionPenalty: Float = 1.1f,
     val maxGenerateTokens: Int = 512,
-    // Output, streaming & GPU word reveal blur sweep
+    // Output, streaming & GPU word reveal sweep
     val enableThinkingMode: Boolean = false,
     val enableBufferedStreaming: Boolean = false,
     val streamingPaceTokensPerSec: Float = 18f,
     val enableSweepAnimation: Boolean = true,
+    val sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
     val sweepDurationMs: Int = 220,
+    val sweepEdgeSoftness: Float = 0.24f,
+    val sweepShimmerIntensity: Float = 0.65f,
     val sweepBlurRadiusDp: Float = 3.5f,
     val sweepInactiveOpacity: Float = 0.0f,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
