@@ -8,12 +8,15 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.CHAT_FONT_SIZE_MAX_SP
+import com.example.data.model.CHAT_FONT_SIZE_MIN_SP
+import com.example.data.model.CHAT_LINE_SPACING_MAX
+import com.example.data.model.CHAT_LINE_SPACING_MIN
 import com.example.data.model.DEFAULT_LOREBOOK_RULES
 import com.example.data.model.FlashAttentionMode
 import com.example.data.model.InferenceTuningConfig
-import com.example.data.model.STREAM_PACE_MAX_VALUE
-import com.example.data.model.STREAM_PACE_MIN_TPS
-import com.example.data.model.SweepRevealStyle
+import com.example.data.model.LINE_DISPLAY_DURATION_MAX_MS
+import com.example.data.model.LINE_DISPLAY_DURATION_MIN_MS
 import com.example.llm.CpuTopologyHelper
 import com.example.llm.SocCapabilityDetector
 import com.example.ui.theme.ThemePreference
@@ -41,15 +44,11 @@ class TuningPreferencesStore(private val context: Context) {
         val REPETITION_PENALTY = floatPreferencesKey("repetition_penalty")
         val MAX_TOKENS = intPreferencesKey("max_generate_tokens")
         val ENABLE_THINKING_MODE = booleanPreferencesKey("enable_thinking_mode")
-        val ENABLE_BUFFERED_STREAMING = booleanPreferencesKey("enable_buffered_streaming")
-        val STREAMING_PACE_TPS = floatPreferencesKey("streaming_pace_tps")
+        val LINE_DISPLAY_DURATION_MS = intPreferencesKey("line_display_duration_ms")
         val ENABLE_SWEEP_ANIMATION = booleanPreferencesKey("enable_sweep_animation")
-        val SWEEP_REVEAL_STYLE = stringPreferencesKey("sweep_reveal_style")
-        val SWEEP_DURATION_MS = intPreferencesKey("sweep_duration_ms")
-        val SWEEP_EDGE_SOFTNESS = floatPreferencesKey("sweep_edge_softness")
-        val SWEEP_SHIMMER_INTENSITY = floatPreferencesKey("sweep_shimmer_intensity")
-        val SWEEP_BLUR_RADIUS_DP = floatPreferencesKey("sweep_blur_radius_dp")
         val SWEEP_INACTIVE_OPACITY = floatPreferencesKey("sweep_inactive_opacity")
+        val CHAT_FONT_SIZE_SP = floatPreferencesKey("chat_font_size_sp")
+        val CHAT_LINE_SPACING_MULTIPLIER = floatPreferencesKey("chat_line_spacing_multiplier")
         val SYSTEM_PROMPT = stringPreferencesKey("system_prompt")
         val LOREBOOK_INTERVAL_N = intPreferencesKey("lorebook_interval_n")
         val LOREBOOK_BUDGET = intPreferencesKey("lorebook_token_budget")
@@ -71,10 +70,6 @@ class TuningPreferencesStore(private val context: Context) {
             runCatching { FlashAttentionMode.valueOf(it) }.getOrNull()
         } ?: FlashAttentionMode.AUTO
 
-        val sweepStyle = prefs[Keys.SWEEP_REVEAL_STYLE]?.let {
-            runCatching { SweepRevealStyle.valueOf(it) }.getOrNull()
-        } ?: SweepRevealStyle.SLIDING_CURTAIN
-
         return InferenceTuningConfig(
             chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
             lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
@@ -93,16 +88,14 @@ class TuningPreferencesStore(private val context: Context) {
             repetitionPenalty = prefs[Keys.REPETITION_PENALTY] ?: 1.1f,
             maxGenerateTokens = prefs[Keys.MAX_TOKENS] ?: 512,
             enableThinkingMode = prefs[Keys.ENABLE_THINKING_MODE] ?: false,
-            enableBufferedStreaming = prefs[Keys.ENABLE_BUFFERED_STREAMING] ?: false,
-            streamingPaceTokensPerSec = (prefs[Keys.STREAMING_PACE_TPS] ?: 18f)
-                .coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE),
+            lineDisplayDurationMs = (prefs[Keys.LINE_DISPLAY_DURATION_MS] ?: 700)
+                .coerceIn(LINE_DISPLAY_DURATION_MIN_MS, LINE_DISPLAY_DURATION_MAX_MS),
             enableSweepAnimation = prefs[Keys.ENABLE_SWEEP_ANIMATION] ?: true,
-            sweepRevealStyle = sweepStyle,
-            sweepDurationMs = (prefs[Keys.SWEEP_DURATION_MS] ?: 220).coerceIn(80, 600),
-            sweepEdgeSoftness = (prefs[Keys.SWEEP_EDGE_SOFTNESS] ?: 0.24f).coerceIn(0.05f, 0.50f),
-            sweepShimmerIntensity = (prefs[Keys.SWEEP_SHIMMER_INTENSITY] ?: 0.65f).coerceIn(0.15f, 1.0f),
-            sweepBlurRadiusDp = (prefs[Keys.SWEEP_BLUR_RADIUS_DP] ?: 3.5f).coerceIn(0f, 8f),
             sweepInactiveOpacity = (prefs[Keys.SWEEP_INACTIVE_OPACITY] ?: 0.0f).coerceIn(0f, 0.6f),
+            chatFontSizeSp = (prefs[Keys.CHAT_FONT_SIZE_SP] ?: 16f)
+                .coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP),
+            chatLineSpacingMultiplier = (prefs[Keys.CHAT_LINE_SPACING_MULTIPLIER] ?: 1.5f)
+                .coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX),
             systemPrompt = prefs[Keys.SYSTEM_PROMPT]
                 ?: "You are a concise, helpful, offline local assistant.",
             lorebookAutoIntervalN = prefs[Keys.LOREBOOK_INTERVAL_N] ?: 50,
@@ -136,16 +129,14 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.REPETITION_PENALTY] = updated.repetitionPenalty
             prefs[Keys.MAX_TOKENS] = updated.maxGenerateTokens
             prefs[Keys.ENABLE_THINKING_MODE] = updated.enableThinkingMode
-            prefs[Keys.ENABLE_BUFFERED_STREAMING] = updated.enableBufferedStreaming
-            prefs[Keys.STREAMING_PACE_TPS] = updated.streamingPaceTokensPerSec
-                .coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE)
+            prefs[Keys.LINE_DISPLAY_DURATION_MS] = updated.lineDisplayDurationMs
+                .coerceIn(LINE_DISPLAY_DURATION_MIN_MS, LINE_DISPLAY_DURATION_MAX_MS)
             prefs[Keys.ENABLE_SWEEP_ANIMATION] = updated.enableSweepAnimation
-            prefs[Keys.SWEEP_REVEAL_STYLE] = updated.sweepRevealStyle.name
-            prefs[Keys.SWEEP_DURATION_MS] = updated.sweepDurationMs.coerceIn(80, 600)
-            prefs[Keys.SWEEP_EDGE_SOFTNESS] = updated.sweepEdgeSoftness.coerceIn(0.05f, 0.50f)
-            prefs[Keys.SWEEP_SHIMMER_INTENSITY] = updated.sweepShimmerIntensity.coerceIn(0.15f, 1.0f)
-            prefs[Keys.SWEEP_BLUR_RADIUS_DP] = updated.sweepBlurRadiusDp.coerceIn(0f, 8f)
             prefs[Keys.SWEEP_INACTIVE_OPACITY] = updated.sweepInactiveOpacity.coerceIn(0f, 0.6f)
+            prefs[Keys.CHAT_FONT_SIZE_SP] = updated.chatFontSizeSp
+                .coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP)
+            prefs[Keys.CHAT_LINE_SPACING_MULTIPLIER] = updated.chatLineSpacingMultiplier
+                .coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX)
             prefs[Keys.SYSTEM_PROMPT] = updated.systemPrompt
             prefs[Keys.LOREBOOK_INTERVAL_N] = updated.lorebookAutoIntervalN
             prefs[Keys.LOREBOOK_BUDGET] = updated.lorebookTokenBudget

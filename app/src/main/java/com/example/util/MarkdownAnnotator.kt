@@ -258,3 +258,183 @@ object MarkdownAnnotator {
         }
     }
 }
+
+/**
+ * Buffers incoming streaming tokens while markdown line prefixes (`# `, `- `, `> `, fences) or
+ * inline spans (`**bold**`, `` `code` ``, `*italic*`, `~~strike~~`, `[text](url)`) are incomplete,
+ * releasing only formatting-complete text so styled prose never snaps or flickers mid-stream.
+ */
+class MarkdownStreamHoldBuffer {
+    private val pending = StringBuilder()
+
+    fun accept(chunk: String): String {
+        if (chunk.isEmpty()) return ""
+        pending.append(chunk)
+        val raw = pending.toString()
+        val safeEnd = findSafeReleaseEnd(raw)
+        if (safeEnd <= 0) return ""
+        val ready = raw.substring(0, safeEnd)
+        pending.delete(0, safeEnd)
+        return ready
+    }
+
+    fun flush(): String {
+        if (pending.isEmpty()) return ""
+        val tail = pending.toString()
+        pending.clear()
+        return tail
+    }
+
+    companion object {
+        private val INLINE_SPAN_PATTERNS = listOf(
+            "```",
+            "***",
+            "**",
+            "__",
+            "~~",
+        )
+
+        fun hasOpenInlineSpan(text: String): Boolean {
+            return findSafeReleaseEnd(text) < text.length
+        }
+
+        fun findSafeReleaseEnd(raw: String): Int {
+            if (raw.isEmpty()) return 0
+            var i = 0
+            val len = raw.length
+            var atLineStart = true
+
+            while (i < len) {
+                val ch = raw[i]
+                if (ch == '\n') {
+                    atLineStart = true
+                    i++
+                    continue
+                }
+
+                if (atLineStart) {
+                    val lineStart = i
+                    var p = i
+                    while (p < len && (raw[p] == ' ' || raw[p] == '\t')) p++
+                    if (p == len) return lineStart
+
+                    // Code fence header line: hold until newline arrives (bounded)
+                    if (raw.startsWith("```", p)) {
+                        val nl = raw.indexOf('\n', p)
+                        if (nl == -1 && len - lineStart < 48) {
+                            return lineStart
+                        }
+                    }
+
+                    // Heading (#, ##, ###), blockquote (>), or list (- , * , + , 1. ) prefix without body yet
+                    if (raw[p] == '#') {
+                        var hashes = p
+                        while (hashes < len && hashes - p < 3 && raw[hashes] == '#') hashes++
+                        if (hashes == len || (hashes < len && raw[hashes].isWhitespace())) {
+                            var body = hashes
+                            while (body < len && (raw[body] == ' ' || raw[body] == '\t')) body++
+                            if (body == len && len - lineStart < 16) return lineStart
+                        }
+                    } else if (raw[p] == '>') {
+                        var body = p + 1
+                        while (body < len && (raw[body] == ' ' || raw[body] == '\t')) body++
+                        if (body == len && len - lineStart < 16) return lineStart
+                    } else if ((raw[p] == '-' || raw[p] == '+' || raw[p] == '*') &&
+                        (p + 1 == len || raw[p + 1] == ' ' || raw[p + 1] == '\t')
+                    ) {
+                        var body = p + 1
+                        while (body < len && (raw[body] == ' ' || raw[body] == '\t')) body++
+                        if (body == len && len - lineStart < 16) return lineStart
+                    } else if (raw[p].isDigit()) {
+                        var d = p
+                        while (d < len && raw[d].isDigit() && d - p < 4) d++
+                        if (d < len && (raw[d] == '.' || raw[d] == ')')) {
+                            var body = d + 1
+                            while (body < len && (raw[body] == ' ' || raw[body] == '\t')) body++
+                            if (body == len && len - lineStart < 16) return lineStart
+                        }
+                    }
+
+                    atLineStart = false
+                }
+
+                // Inline code span: `...`
+                if (ch == '`') {
+                    // Skip triple fence markers if part of a fence line
+                    if (raw.startsWith("```", i)) {
+                        i += 3
+                        continue
+                    }
+                    val closeIdx = raw.indexOf('`', i + 1)
+                    val nlIdx = raw.indexOf('\n', i + 1)
+                    if (closeIdx == -1 || (nlIdx != -1 && nlIdx < closeIdx)) {
+                        if ((nlIdx == -1) && (len - i < 120)) return i
+                        i++
+                        continue
+                    }
+                    i = closeIdx + 1
+                    continue
+                }
+
+                // Triple/Double inline emphasis & strikethrough
+                val matchedDouble = INLINE_SPAN_PATTERNS.firstOrNull { it != "```" && raw.startsWith(it, i) }
+                if (matchedDouble != null) {
+                    if (matchedDouble == "__" && i > 0 && raw[i - 1].isLetterOrDigit()) {
+                        i += 2
+                        continue
+                    }
+                    val closeIdx = raw.indexOf(matchedDouble, i + matchedDouble.length)
+                    val paraBreak = raw.indexOf("\n\n", i + matchedDouble.length)
+                    if (closeIdx == -1 || (paraBreak != -1 && paraBreak < closeIdx)) {
+                        if (paraBreak == -1 && (len - i < 140)) return i
+                        i += matchedDouble.length
+                        continue
+                    }
+                    i = closeIdx + matchedDouble.length
+                    continue
+                }
+
+                // Single *italic* or _italic_ (only when attached to non-whitespace content, not math operators / snake_case)
+                if (ch == '*' || ch == '_') {
+                    if (ch == '_' && i > 0 && raw[i - 1].isLetterOrDigit()) {
+                        i++
+                        continue
+                    }
+                    val hasOpeningContent = (i + 1 == len) || !raw[i + 1].isWhitespace()
+                    if (hasOpeningContent) {
+                        var closeIdx = raw.indexOf(ch, i + 1)
+                        while (closeIdx != -1 && ch == '_' && closeIdx + 1 < len && raw[closeIdx + 1].isLetterOrDigit()) {
+                            closeIdx = raw.indexOf(ch, closeIdx + 1)
+                        }
+                        val nlIdx = raw.indexOf('\n', i + 1)
+                        if (closeIdx == -1 || (nlIdx != -1 && nlIdx < closeIdx)) {
+                            if (nlIdx == -1 && (len - i < 96)) return i
+                            i++
+                            continue
+                        }
+                        i = closeIdx + 1
+                        continue
+                    }
+                }
+
+                // Markdown link: [label](url)
+                if (ch == '[') {
+                    val closeBracket = raw.indexOf("](", i + 1)
+                    val closeParen = if (closeBracket != -1) raw.indexOf(')', closeBracket + 2) else -1
+                    val nlIdx = raw.indexOf('\n', i + 1)
+                    if (closeParen == -1 || (nlIdx != -1 && nlIdx < closeParen)) {
+                        if (nlIdx == -1 && (len - i < 140)) return i
+                        i++
+                        continue
+                    }
+                    i = closeParen + 1
+                    continue
+                }
+
+                i++
+            }
+            return len
+        }
+    }
+}
+

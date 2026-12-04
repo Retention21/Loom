@@ -453,27 +453,30 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 loreContext = matchedLore,
             )
             val filter = if (tuning.enableThinkingMode) null else com.example.llm.ThoughtStreamFilter()
+            val markdownBuffer = com.example.util.MarkdownStreamHoldBuffer()
             val streamForPacer = kotlinx.coroutines.flow.flow {
                 rawStream.collect { rawChunk ->
                     replyBuffer.append(rawChunk)
-                    if (filter == null) {
-                        if (rawChunk.isNotEmpty()) emit(rawChunk)
-                    } else {
-                        val visiblePiece = filter.accept(rawChunk)
-                        if (visiblePiece.isNotEmpty()) emit(visiblePiece)
+                    val preFiltered = if (filter == null) rawChunk else filter.accept(rawChunk)
+                    if (preFiltered.isNotEmpty()) {
+                        val readyMarkdown = markdownBuffer.accept(preFiltered)
+                        if (readyMarkdown.isNotEmpty()) emit(readyMarkdown)
                     }
                 }
                 if (filter != null) {
                     val tail = filter.flush()
-                    if (tail.isNotEmpty()) emit(tail)
+                    if (tail.isNotEmpty()) {
+                        val readyTail = markdownBuffer.accept(tail)
+                        if (readyTail.isNotEmpty()) emit(readyTail)
+                    }
                 }
+                val finalMarkdownTail = markdownBuffer.flush()
+                if (finalMarkdownTail.isNotEmpty()) emit(finalMarkdownTail)
             }
             val pacedStream = StreamPacerHelper.pace(
                 upstream = streamForPacer,
-                enabled = tuning.enableBufferedStreaming,
-                paceTokensPerSec = tuning.streamingPaceTokensPerSec,
-                isUnthrottled = tuning.isStreamingPaceUnthrottled,
-                requireWordBuffer = tuning.isSweepEffectivelyEnabled,
+                lineDisplayDurationMs = tuning.lineDisplayDurationMs,
+                requireWordBuffer = true,
             )
             pacedStream.collect { visibleChunk ->
                 visibleStreamingBuffer.append(visibleChunk)

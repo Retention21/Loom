@@ -87,14 +87,14 @@ class ExampleUnitTest {
         assertTrue(defaults.showTelemetryStrip)
         assertFalse(defaults.halfKvCache)
         assertFalse(defaults.useFp16Activations)
-        assertFalse(defaults.isSweepEffectivelyEnabled)
-        assertTrue(defaults.copy(enableBufferedStreaming = true).isSweepEffectivelyEnabled)
-        assertFalse(
-            defaults.copy(
-                enableBufferedStreaming = true,
-                streamingPaceTokensPerSec = com.example.data.model.STREAM_PACE_MAX_VALUE,
-            ).isSweepEffectivelyEnabled
-        )
+        assertEquals(700, defaults.lineDisplayDurationMs)
+        assertTrue(defaults.isSweepEffectivelyEnabled)
+        assertTrue(defaults.derivedWordSweepDurationMs in 90..650)
+        assertEquals(16f, defaults.chatFontSizeSp, 0.01f)
+        assertEquals(1.5f, defaults.chatLineSpacingMultiplier, 0.01f)
+        assertFalse(defaults.copy(lineDisplayDurationMs = 0).isSweepEffectivelyEnabled)
+        assertTrue(defaults.copy(lineDisplayDurationMs = 0).isLinePacingUnthrottled)
+        assertEquals(0, defaults.copy(lineDisplayDurationMs = 0).derivedWordSweepDurationMs)
         assertEquals(2048, defaults.effectiveContextLength(2048))
         val halved = defaults.copy(halfKvCache = true)
         assertEquals(2048, halved.effectiveContextLength(2048))
@@ -333,7 +333,12 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun streamPacerHelper_emitsFirstTokenImmediatelyWithoutPrebuffering() = kotlinx.coroutines.test.runTest {
+    fun streamPacerHelper_emitsFirstTokenAndScalesLineDurationInterval() = kotlinx.coroutines.test.runTest {
+        assertEquals(0L, com.example.llm.StreamPacerHelper.computeWordIntervalMs(0))
+        val slowInterval = com.example.llm.StreamPacerHelper.computeWordIntervalMs(5000)
+        val defaultInterval = com.example.llm.StreamPacerHelper.computeWordIntervalMs(700)
+        assertTrue(slowInterval > defaultInterval)
+
         val upstream = kotlinx.coroutines.flow.flow {
             emit("First")
             kotlinx.coroutines.delay(50)
@@ -342,9 +347,7 @@ class ExampleUnitTest {
         val collected = mutableListOf<String>()
         com.example.llm.StreamPacerHelper.pace(
             upstream = upstream,
-            enabled = true,
-            paceTokensPerSec = 5f,
-            isUnthrottled = false,
+            lineDisplayDurationMs = 700,
         ).collect { collected.add(it) }
         assertEquals("First second", collected.joinToString(""))
     }
@@ -564,12 +567,26 @@ class ExampleUnitTest {
         val collected = mutableListOf<String>()
         com.example.llm.StreamPacerHelper.pace(
             upstream = upstream,
-            enabled = true,
-            paceTokensPerSec = 20f,
-            isUnthrottled = false,
+            lineDisplayDurationMs = 500,
             requireWordBuffer = true,
         ).collect { collected.add(it) }
         assertEquals(listOf("Stream ", "smoothly"), collected)
+    }
+
+    @Test
+    fun markdownStreamHoldBuffer_holdsIncompleteSpansAndLinePrefixesUntilClosed() {
+        val hold = com.example.util.MarkdownStreamHoldBuffer()
+        assertEquals("", hold.accept("##"))
+        assertEquals("", hold.accept(" "))
+        assertEquals("## Heading\n", hold.accept("Heading\n"))
+
+        assertEquals("Use ", hold.accept("Use **bo"))
+        assertEquals("", hold.accept("ld text"))
+        assertEquals("**bold text** and ", hold.accept("** and "))
+
+        assertEquals("", hold.accept("`inline"))
+        assertEquals("`inlineCode`.", hold.accept("Code`."))
+        assertEquals("", hold.flush())
     }
 
     @Test
@@ -597,38 +614,30 @@ class ExampleUnitTest {
 
     @Test
     fun sweepMaskMath_sweepsCurtainCleanlyFromPreZeroToFullWidth() {
-        val cfg = com.example.data.model.InferenceTuningConfig()
-        assertEquals(com.example.data.model.SweepRevealStyle.SLIDING_CURTAIN, cfg.sweepRevealStyle)
-
         val width = 200f
         val softness = 0.25f
         val start = com.example.ui.components.SweepMaskMath.computeCurtainGeometry(
             progress = 0f,
             widthPx = width,
             edgeSoftness = softness,
-            shimmerIntensity = 0.8f,
         )
         // At p=0, endPx sits right at 0px so nothing is revealed prematurely
         assertEquals(0f, start.endPx, 0.01f)
         assertTrue(start.startPx < 0f)
-        assertEquals(0f, start.shimmerAlpha, 0.01f)
 
         val mid = com.example.ui.components.SweepMaskMath.computeCurtainGeometry(
             progress = 0.5f,
             widthPx = width,
             edgeSoftness = softness,
-            shimmerIntensity = 0.8f,
         )
         // At p=0.5, the gradient feather spans symmetrically around width / 2
         assertEquals(width * 0.25f, mid.startPx, 0.01f)
         assertEquals(width * 0.75f, mid.endPx, 0.01f)
-        assertEquals(0.8f, mid.shimmerAlpha, 0.01f)
 
         val end = com.example.ui.components.SweepMaskMath.computeCurtainGeometry(
             progress = 1f,
             widthPx = width,
             edgeSoftness = softness,
-            shimmerIntensity = 0.8f,
         )
         // At p=1, startPx reaches full width so every pixel is at 100% alpha
         assertEquals(width, end.startPx, 0.01f)

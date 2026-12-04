@@ -11,14 +11,13 @@ const val DEFAULT_LOREBOOK_RULES: String =
         "3. Never invent unstated details.\n" +
         "4. If nothing durable changed, output: NONE"
 
-const val STREAM_PACE_MIN_TPS: Float = 1f
-const val STREAM_PACE_MAX_VALUE: Float = 61f
-
-enum class SweepRevealStyle(val label: String) {
-    SLIDING_CURTAIN("Curtain"),
-    SHIMMER_GRADIENT("Shimmer"),
-    GPU_BLUR("GPU Blur"),
-}
+const val LINE_DISPLAY_DURATION_MIN_MS: Int = 0
+const val LINE_DISPLAY_DURATION_MAX_MS: Int = 5000
+const val CURTAIN_FIXED_EDGE_SOFTNESS: Float = 0.42f
+const val CHAT_FONT_SIZE_MIN_SP: Float = 13f
+const val CHAT_FONT_SIZE_MAX_SP: Float = 22f
+const val CHAT_LINE_SPACING_MIN: Float = 1.1f
+const val CHAT_LINE_SPACING_MAX: Float = 2.0f
 
 data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
@@ -39,18 +38,15 @@ data class InferenceTuningConfig(
     val topP: Float = 0.92f,
     val repetitionPenalty: Float = 1.1f,
     val maxGenerateTokens: Int = 512,
-    // Output, streaming & GPU word reveal sweep
+    // Output, line-duration pacing & GPU sliding curtain sweep
     val enableThinkingMode: Boolean = false,
-    val enableBufferedStreaming: Boolean = false,
-    val streamingPaceTokensPerSec: Float = 18f,
+    val lineDisplayDurationMs: Int = 700,
     val enableSweepAnimation: Boolean = true,
-    val sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
-    val sweepDurationMs: Int = 220,
-    val sweepEdgeSoftness: Float = 0.24f,
-    val sweepShimmerIntensity: Float = 0.65f,
-    val sweepBlurRadiusDp: Float = 3.5f,
     val sweepInactiveOpacity: Float = 0.0f,
     val systemPrompt: String = "You are a concise, helpful, offline local assistant.",
+    // Font size & spacing
+    val chatFontSizeSp: Float = 16f,
+    val chatLineSpacingMultiplier: Float = 1.5f,
     // Lorebook
     val lorebookAutoIntervalN: Int = 50,
     val lorebookTokenBudget: Int = 384,
@@ -60,11 +56,18 @@ data class InferenceTuningConfig(
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val customThemeSeedHex: String = "",
 ) {
-    val isStreamingPaceUnthrottled: Boolean
-        get() = !enableBufferedStreaming || streamingPaceTokensPerSec >= STREAM_PACE_MAX_VALUE
+    val isLinePacingUnthrottled: Boolean
+        get() = lineDisplayDurationMs <= 0
 
     val isSweepEffectivelyEnabled: Boolean
-        get() = enableSweepAnimation && enableBufferedStreaming && !isStreamingPaceUnthrottled
+        get() = enableSweepAnimation && !isLinePacingUnthrottled
+
+    val derivedWordSweepDurationMs: Int
+        get() = if (lineDisplayDurationMs <= 0) {
+            0
+        } else {
+            (lineDisplayDurationMs / 4).coerceIn(90, 650)
+        }
 
     fun effectiveBatchSize(contextLength: Int): Int =
         batchSize.coerceIn(64, contextLength.coerceAtLeast(128))

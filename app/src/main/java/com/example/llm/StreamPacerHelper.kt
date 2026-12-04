@@ -1,5 +1,6 @@
 package com.example.llm
 
+import com.example.util.MarkdownStreamHoldBuffer
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -17,13 +18,16 @@ internal class WordBufferAccumulator {
         for (ch in chunk) {
             if (ch.isWhitespace()) {
                 pending.append(ch)
-                if (pending.any { !it.isWhitespace() }) {
-                    ready.add(pending.toString())
+                val snapshot = pending.toString()
+                val hasContent = snapshot.any { !it.isWhitespace() }
+                // Only emit on whitespace if no inline markdown span is open, OR if buffer exceeds safety cap.
+                if (hasContent && (!MarkdownStreamHoldBuffer.hasOpenInlineSpan(snapshot.trimEnd()) || pending.length >= 96)) {
+                    ready.add(snapshot)
                     pending.clear()
                 }
             } else {
                 pending.append(ch)
-                if (pending.length >= 32) {
+                if (pending.length >= 96) {
                     ready.add(pending.toString())
                     pending.clear()
                 }
@@ -43,6 +47,8 @@ internal class WordBufferAccumulator {
 }
 
 object StreamPacerHelper {
+
+    private const val ESTIMATED_WORDS_PER_LINE = 10.0
 
     /**
      * Breaks an oversized multi-token chunk (e.g. LiteRT-LM coarse delta) into smooth
@@ -68,9 +74,15 @@ object StreamPacerHelper {
         return if (out.isEmpty()) listOf(chunk) else out
     }
 
-    fun computeDelayMs(paceTokensPerSec: Float): Long {
-        val safeRate = paceTokensPerSec.coerceAtLeast(1f)
-        return (1000.0 / safeRate.toDouble()).roundToLong().coerceIn(10L, 1000L)
+    /**
+     * Converts desired full-line display duration (0ms = instant .. 5000ms) into a per-word
+     * emission interval so words glide continuously without choppy stalls.
+     */
+    fun computeWordIntervalMs(lineDisplayDurationMs: Int): Long {
+        if (lineDisplayDurationMs <= 0) return 0L
+        return (lineDisplayDurationMs.coerceIn(1, 5000).toDouble() / ESTIMATED_WORDS_PER_LINE)
+            .roundToLong()
+            .coerceIn(8L, 550L)
     }
 
     /**
@@ -83,37 +95,34 @@ object StreamPacerHelper {
         queuedUnits: Int,
         upstreamClosed: Boolean,
     ): Long {
-        val safeBase = baseIntervalMs.coerceIn(10L, 1000L)
+        val safeBase = baseIntervalMs.coerceIn(8L, 650L)
         if (upstreamClosed) return safeBase
         val multiplier = when {
-            queuedUnits <= 1 -> 2.1
-            queuedUnits == 2 -> 1.55
-            queuedUnits == 3 -> 1.2
+            queuedUnits <= 1 -> 2.0
+            queuedUnits == 2 -> 1.5
+            queuedUnits == 3 -> 1.18
             else -> 1.0
         }
-        return (safeBase * multiplier).roundToLong().coerceIn(safeBase, 650L)
+        return (safeBase * multiplier).roundToLong().coerceIn(safeBase, 750L)
     }
 
     /**
-     * Adaptive FIFO pacer for Buffered Stream Pace & optional GPU Word Reveal Sweep.
-     * When [requireWordBuffer] is true, accumulates until at least one complete word exists in
-     * the queue before emission and dynamically stretches intervals when buffer depth dips low
-     * so sweeps stay fluid rather than choppy.
+     * Adaptive FIFO pacer calibrated to [lineDisplayDurationMs] (0ms instant .. 5000ms/line).
+     * When [lineDisplayDurationMs] > 0, incoming words are queued in a formatting-aware word
+     * buffer so the GPU Sliding Curtain can sweep each word continuously.
      */
     fun pace(
         upstream: Flow<String>,
-        enabled: Boolean,
-        paceTokensPerSec: Float,
-        isUnthrottled: Boolean,
-        requireWordBuffer: Boolean = false,
+        lineDisplayDurationMs: Int,
+        requireWordBuffer: Boolean = true,
     ): Flow<String> {
-        if (!enabled || isUnthrottled) {
+        if (lineDisplayDurationMs <= 0) {
             return upstream
         }
 
         return flow {
             val bufferChannel = Channel<String>(Channel.UNLIMITED)
-            val baseIntervalMs = computeDelayMs(paceTokensPerSec)
+            val baseIntervalMs = computeWordIntervalMs(lineDisplayDurationMs)
             coroutineScope {
                 val producer = launch {
                     try {

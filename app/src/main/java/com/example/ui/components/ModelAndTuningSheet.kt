@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,19 +31,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.ImportedModelEntity
+import com.example.data.model.CHAT_FONT_SIZE_MAX_SP
+import com.example.data.model.CHAT_FONT_SIZE_MIN_SP
+import com.example.data.model.CHAT_LINE_SPACING_MAX
+import com.example.data.model.CHAT_LINE_SPACING_MIN
 import com.example.data.model.FlashAttentionMode
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.LINE_DISPLAY_DURATION_MAX_MS
+import com.example.data.model.LINE_DISPLAY_DURATION_MIN_MS
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
-import com.example.data.model.STREAM_PACE_MAX_VALUE
-import com.example.data.model.STREAM_PACE_MIN_TPS
-import com.example.data.model.SweepRevealStyle
 import com.example.llm.ActiveModelState
 import com.example.llm.ContextRamPredictor
 import com.example.llm.CpuTopologyHelper
@@ -714,57 +714,50 @@ private fun TuningTabContent(
             modifier = Modifier.testTag("thinking_mode_switch"),
         )
 
-        CompactSwitchRow(
-            title = "Buffered Stream Pace",
-            valueLabel = if (!tuning.enableBufferedStreaming || tuning.streamingPaceTokensPerSec >= STREAM_PACE_MAX_VALUE) {
-                "Live tok/s"
-            } else {
-                "${tuning.streamingPaceTokensPerSec.roundToInt()} tok/s"
-            },
-            checked = tuning.enableBufferedStreaming,
-            onCheckedChange = { checked -> onUpdateTuning { it.copy(enableBufferedStreaming = checked) } },
-            onShowInfo = {
-                infoDialog = TuningInfoDialogData(
-                    title = "Buffered Variable-Speed Streaming",
-                    body = "Incoming decoded tokens are queued in a memory buffer at full hardware speed without slowing inference or telemetry, then revealed smoothly at your chosen pace (1 to Max).",
-                )
-            },
-            modifier = Modifier.testTag("buffered_streaming_switch"),
-        )
-
-        if (tuning.enableBufferedStreaming) {
-            val isMax = tuning.streamingPaceTokensPerSec >= STREAM_PACE_MAX_VALUE
-            LabeledSliderRow(
-                label = "Display Pace",
-                valueText = if (isMax) "Max" else "${tuning.streamingPaceTokensPerSec.roundToInt()} tok/s",
-                value = tuning.streamingPaceTokensPerSec.coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE),
-                onValueChange = { v ->
-                    val snapped = v.roundToInt().toFloat().coerceIn(STREAM_PACE_MIN_TPS, STREAM_PACE_MAX_VALUE)
-                    onUpdateTuning { it.copy(streamingPaceTokensPerSec = snapped) }
-                },
-                valueRange = STREAM_PACE_MIN_TPS..STREAM_PACE_MAX_VALUE,
-                onShowInfo = null,
-                sliderTag = "stream_pace_slider",
+        val lineDurationLabel = when {
+            tuning.lineDisplayDurationMs <= 0 -> "0 ms (Instant)"
+            tuning.lineDisplayDurationMs >= 1000 -> String.format(
+                Locale.ROOT,
+                "%.1f s",
+                tuning.lineDisplayDurationMs / 1000f,
             )
+            else -> "${tuning.lineDisplayDurationMs} ms"
         }
 
-        val paceAllowsSweep = tuning.enableBufferedStreaming && !tuning.isStreamingPaceUnthrottled
+        LabeledSliderRow(
+            label = "Line Display Duration",
+            valueText = lineDurationLabel,
+            value = tuning.lineDisplayDurationMs.coerceIn(LINE_DISPLAY_DURATION_MIN_MS, LINE_DISPLAY_DURATION_MAX_MS).toFloat(),
+            onValueChange = { v ->
+                val snapped = ((v / 100f).roundToInt() * 100)
+                    .coerceIn(LINE_DISPLAY_DURATION_MIN_MS, LINE_DISPLAY_DURATION_MAX_MS)
+                onUpdateTuning { it.copy(lineDisplayDurationMs = snapped) }
+            },
+            valueRange = LINE_DISPLAY_DURATION_MIN_MS.toFloat()..LINE_DISPLAY_DURATION_MAX_MS.toFloat(),
+            onShowInfo = {
+                infoDialog = TuningInfoDialogData(
+                    title = "Line Display Duration",
+                    body = "Controls how long it takes to reveal one line of text smoothly from the buffered token stream (0 ms = instant unthrottled output, up to 5.0 s per line) without slowing engine generation or telemetry.",
+                )
+            },
+            sliderTag = "line_display_duration_slider",
+        )
+
+        val paceAllowsSweep = !tuning.isLinePacingUnthrottled
         CompactSwitchRow(
             title = "Word Reveal Sweep (GPU)",
-            valueLabel = if (!paceAllowsSweep) {
-                "Requires Pace"
-            } else if (tuning.enableSweepAnimation) {
-                tuning.sweepRevealStyle.label
-            } else {
-                "Off"
+            valueLabel = when {
+                !paceAllowsSweep -> "Instant"
+                tuning.enableSweepAnimation -> "Sliding Curtain"
+                else -> "Off"
             },
             checked = tuning.enableSweepAnimation && paceAllowsSweep,
             enabled = paceAllowsSweep,
             onCheckedChange = { checked -> onUpdateTuning { it.copy(enableSweepAnimation = checked) } },
             onShowInfo = {
                 infoDialog = TuningInfoDialogData(
-                    title = "Left-to-Right Word Reveal Sweep",
-                    body = "Requires Buffered Stream Pace (1–60 tok/s). Uses GPU-composited horizontal alpha masks (Sliding Curtain), directional glyph highlights (Shimmer), or API 31+ GPU Blur so incoming words glide smoothly with zero decode overhead.",
+                    title = "GPU Sliding Curtain Reveal",
+                    body = "Sweeps buffered words left-to-right with a smooth GPU alpha mask when Line Display Duration is above 0 ms.",
                 )
             },
             modifier = Modifier.testTag("sweep_animation_switch"),
@@ -772,80 +765,11 @@ private fun TuningTabContent(
 
         if (!paceAllowsSweep) {
             LoomText(
-                text = "Turn on Buffered Stream Pace (below Max) to activate GPU word sweep.",
+                text = "Set Line Display Duration above 0 ms to activate the GPU Sliding Curtain.",
                 style = LoomTheme.typography.bodySmall,
                 color = LoomTheme.colors.onSurfaceVariant,
             )
         } else if (tuning.enableSweepAnimation) {
-            LoomSegmentedRow(
-                items = SweepRevealStyle.entries.map { it.label },
-                selectedIndex = SweepRevealStyle.entries.indexOf(tuning.sweepRevealStyle).coerceAtLeast(0),
-                onSelect = { idx ->
-                    val chosen = SweepRevealStyle.entries[idx]
-                    onUpdateTuning { it.copy(sweepRevealStyle = chosen) }
-                },
-                testTags = SweepRevealStyle.entries.map { "sweep_style_${it.name.lowercase()}" },
-            )
-
-            SweepLivePreviewCard(tuning = tuning)
-
-            LabeledSliderRow(
-                label = "Sweep Duration",
-                valueText = "${tuning.sweepDurationMs} ms",
-                value = tuning.sweepDurationMs.toFloat(),
-                onValueChange = { v ->
-                    val snapped = ((v / 20f).roundToInt() * 20).coerceIn(80, 600)
-                    onUpdateTuning { it.copy(sweepDurationMs = snapped) }
-                },
-                valueRange = 80f..600f,
-                onShowInfo = null,
-                sliderTag = "sweep_duration_slider",
-            )
-
-            if (tuning.sweepRevealStyle == SweepRevealStyle.SLIDING_CURTAIN ||
-                tuning.sweepRevealStyle == SweepRevealStyle.SHIMMER_GRADIENT
-            ) {
-                LabeledSliderRow(
-                    label = "Curtain Edge Softness",
-                    valueText = "${(tuning.sweepEdgeSoftness * 100).roundToInt()}%",
-                    value = tuning.sweepEdgeSoftness,
-                    onValueChange = { v ->
-                        onUpdateTuning { it.copy(sweepEdgeSoftness = v.coerceIn(0.05f, 0.50f)) }
-                    },
-                    valueRange = 0.05f..0.50f,
-                    onShowInfo = null,
-                    sliderTag = "sweep_softness_slider",
-                )
-            }
-
-            if (tuning.sweepRevealStyle == SweepRevealStyle.SHIMMER_GRADIENT) {
-                LabeledSliderRow(
-                    label = "Shimmer Intensity",
-                    valueText = "${(tuning.sweepShimmerIntensity * 100).roundToInt()}%",
-                    value = tuning.sweepShimmerIntensity,
-                    onValueChange = { v ->
-                        onUpdateTuning { it.copy(sweepShimmerIntensity = v.coerceIn(0.15f, 1.0f)) }
-                    },
-                    valueRange = 0.15f..1.0f,
-                    onShowInfo = null,
-                    sliderTag = "sweep_shimmer_slider",
-                )
-            }
-
-            if (tuning.sweepRevealStyle == SweepRevealStyle.GPU_BLUR) {
-                LabeledSliderRow(
-                    label = "GPU Blur Radius (API 31+)",
-                    valueText = String.format(Locale.ROOT, "%.1f dp", tuning.sweepBlurRadiusDp),
-                    value = tuning.sweepBlurRadiusDp,
-                    onValueChange = { v ->
-                        onUpdateTuning { it.copy(sweepBlurRadiusDp = v.coerceIn(0f, 8f)) }
-                    },
-                    valueRange = 0f..8f,
-                    onShowInfo = null,
-                    sliderTag = "sweep_blur_slider",
-                )
-            }
-
             LabeledSliderRow(
                 label = "Start Opacity",
                 valueText = "${(tuning.sweepInactiveOpacity * 100).roundToInt()}%",
@@ -858,6 +782,43 @@ private fun TuningTabContent(
                 sliderTag = "sweep_opacity_slider",
             )
         }
+
+        LoomHorizontalDivider()
+
+        SectionHeaderWithInfo(
+            title = "Font Size & Spacing",
+            infoTitle = "Chat Typography",
+            infoBody = "Customize chat message font size and line spacing height across both user and assistant messages.",
+            onShowInfo = { title, body -> infoDialog = TuningInfoDialogData(title, body) },
+        )
+
+        LabeledSliderRow(
+            label = "Font Size",
+            valueText = String.format(Locale.ROOT, "%.1f sp", tuning.chatFontSizeSp),
+            value = tuning.chatFontSizeSp.coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP),
+            onValueChange = { v ->
+                val snapped = ((v * 2f).roundToInt() / 2f)
+                    .coerceIn(CHAT_FONT_SIZE_MIN_SP, CHAT_FONT_SIZE_MAX_SP)
+                onUpdateTuning { it.copy(chatFontSizeSp = snapped) }
+            },
+            valueRange = CHAT_FONT_SIZE_MIN_SP..CHAT_FONT_SIZE_MAX_SP,
+            onShowInfo = null,
+            sliderTag = "font_size_slider",
+        )
+
+        LabeledSliderRow(
+            label = "Line Spacing",
+            valueText = String.format(Locale.ROOT, "%.2fx", tuning.chatLineSpacingMultiplier),
+            value = tuning.chatLineSpacingMultiplier.coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX),
+            onValueChange = { v ->
+                val snapped = ((v * 20f).roundToInt() / 20f)
+                    .coerceIn(CHAT_LINE_SPACING_MIN, CHAT_LINE_SPACING_MAX)
+                onUpdateTuning { it.copy(chatLineSpacingMultiplier = snapped) }
+            },
+            valueRange = CHAT_LINE_SPACING_MIN..CHAT_LINE_SPACING_MAX,
+            onShowInfo = null,
+            sliderTag = "line_spacing_slider",
+        )
 
         LoomHorizontalDivider()
 
@@ -1372,130 +1333,5 @@ private fun LabeledSliderRow(
             valueRange = valueRange,
             modifier = if (sliderTag != null) Modifier.testTag(sliderTag) else Modifier,
         )
-    }
-}
-
-private val PREVIEW_SAMPLE_WORDS = listOf(
-    "Local ",
-    "neural ",
-    "kernels ",
-    "glide ",
-    "across ",
-    "crisp ",
-    "NType ",
-    "prose ",
-    "with ",
-    "zero ",
-    "overhead.",
-)
-
-@Composable
-private fun SweepLivePreviewCard(
-    tuning: InferenceTuningConfig,
-) {
-    var replayNonce by remember { mutableIntStateOf(0) }
-    var visibleWordCount by remember { mutableIntStateOf(1) }
-
-    LaunchedEffect(
-        replayNonce,
-        tuning.sweepRevealStyle,
-        tuning.streamingPaceTokensPerSec,
-        tuning.sweepDurationMs,
-    ) {
-        visibleWordCount = 1
-        val wordDelayMs = (1000f / tuning.streamingPaceTokensPerSec.coerceIn(3f, 24f))
-            .toLong()
-            .coerceIn(45L, 340L)
-        for (count in 2..PREVIEW_SAMPLE_WORDS.size) {
-            kotlinx.coroutines.delay(wordDelayMs)
-            visibleWordCount = count
-        }
-        kotlinx.coroutines.delay((tuning.sweepDurationMs + 950L).coerceAtLeast(1150L))
-        replayNonce++
-    }
-
-    val previewText = remember(visibleWordCount) {
-        AnnotatedString(PREVIEW_SAMPLE_WORDS.take(visibleWordCount).joinToString(""))
-    }
-
-    val styleDescriptor = when (tuning.sweepRevealStyle) {
-        SweepRevealStyle.SLIDING_CURTAIN -> "Curtain · ${(tuning.sweepEdgeSoftness * 100).roundToInt()}% edge"
-        SweepRevealStyle.SHIMMER_GRADIENT -> "Shimmer · ${(tuning.sweepShimmerIntensity * 100).roundToInt()}%"
-        SweepRevealStyle.GPU_BLUR -> "Blur · ${String.format(Locale.ROOT, "%.1f", tuning.sweepBlurRadiusDp)} dp"
-    }
-
-    LoomSurface(
-        shape = RoundedCornerShape(14.dp),
-        color = LoomTheme.colors.surfaceContainerHigh,
-        border = BorderStroke(1.dp, LoomTheme.colors.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("sweep_live_preview_card"),
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(14.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    LoomText(
-                        text = "LIVE PREVIEW",
-                        style = LoomTheme.typography.labelSmall,
-                        color = LoomTheme.colors.primary,
-                    )
-                    LoomText(
-                        text = styleDescriptor,
-                        style = LoomTheme.typography.labelMedium,
-                        color = LoomTheme.colors.onSurfaceVariant,
-                    )
-                }
-                LoomTextButton(
-                    onClick = { replayNonce++ },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("sweep_preview_replay_button"),
-                ) {
-                    LoomIcon(
-                        imageVector = LoomIcons.Refresh,
-                        contentDescription = "Replay preview",
-                        modifier = Modifier.size(16.dp),
-                        tint = LoomTheme.colors.primary,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    LoomText(
-                        text = "Replay",
-                        style = LoomTheme.typography.labelLarge,
-                        color = LoomTheme.colors.primary,
-                    )
-                }
-            }
-
-            Box(
-                contentAlignment = Alignment.TopStart,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-            ) {
-                key(replayNonce, tuning.sweepRevealStyle) {
-                    SweepRevealText(
-                        annotated = previewText,
-                        style = LoomTheme.typography.bodyMedium,
-                        color = LoomTheme.colors.onSurface,
-                        enableSweep = true,
-                        sweepRevealStyle = tuning.sweepRevealStyle,
-                        sweepDurationMs = tuning.sweepDurationMs,
-                        sweepEdgeSoftness = tuning.sweepEdgeSoftness,
-                        sweepShimmerIntensity = tuning.sweepShimmerIntensity,
-                        sweepBlurRadiusDp = tuning.sweepBlurRadiusDp,
-                        sweepInactiveOpacity = tuning.sweepInactiveOpacity,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
     }
 }

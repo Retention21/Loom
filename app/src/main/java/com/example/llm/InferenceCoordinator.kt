@@ -343,7 +343,7 @@ class InferenceCoordinator(
             flashAttentionMode = config.flashAttentionMode,
             enablePrefixCaching = true,
             enableThinkingMode = false,
-            enableBufferedStreaming = false,
+            lineDisplayDurationMs = 0,
             temperature = 0.2f,
             maxGenerateTokens = safeMaxReplyTokens,
         )

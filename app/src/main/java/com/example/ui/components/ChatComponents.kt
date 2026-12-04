@@ -39,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,14 +51,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.local.ChatMessageEntity
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
-import com.example.data.model.SweepRevealStyle
 import com.example.llm.ActiveModelState
 import com.example.llm.ThoughtParser
 import com.example.ui.theme.LoomTheme
-import kotlinx.coroutines.delay
 
 @Composable
 fun ChatTopBar(
@@ -330,12 +330,10 @@ fun ChatMessageList(
     isGenerating: Boolean,
     enableThinkingMode: Boolean,
     enableSweep: Boolean = false,
-    sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
-    sweepDurationMs: Int = 220,
-    sweepEdgeSoftness: Float = 0.24f,
-    sweepShimmerIntensity: Float = 0.65f,
-    sweepBlurRadiusDp: Float = 3.5f,
+    sweepDurationMs: Int = 175,
     sweepInactiveOpacity: Float = 0.0f,
+    chatFontSizeSp: Float = 16f,
+    chatLineSpacingMultiplier: Float = 1.5f,
     scrollToBottomNonce: Int = 0,
     onEditAndRegenerate: (Long, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -343,6 +341,7 @@ fun ChatMessageList(
     val listState = rememberLazyListState()
     var editingMessage by remember { mutableStateOf<ChatMessageEntity?>(null) }
     var lastHandledScrollNonce by remember { mutableIntStateOf(scrollToBottomNonce) }
+    var wasGenerating by remember { mutableStateOf(false) }
 
     val totalCount by remember(messages.size, streamingContent.isNotEmpty(), isGenerating) {
         derivedStateOf {
@@ -350,29 +349,39 @@ fun ChatMessageList(
         }
     }
 
-    val isAnchoredNearBottom by remember {
-        derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            info.totalItemsCount <= 1 || lastVisible >= info.totalItemsCount - 2
+    // Always lock scroll to the very bottom edge while generating or immediately upon finishing/sending.
+    LaunchedEffect(scrollToBottomNonce, totalCount, isGenerating, streamingContent) {
+        if (totalCount <= 0) {
+            wasGenerating = isGenerating
+            return@LaunchedEffect
         }
-    }
-
-    LaunchedEffect(scrollToBottomNonce, messages.size, isGenerating) {
-        if (totalCount <= 0) return@LaunchedEffect
         val sendTriggered = scrollToBottomNonce != lastHandledScrollNonce
+        val justFinishedGenerating = wasGenerating && !isGenerating
+        wasGenerating = isGenerating
+
         if (sendTriggered) {
             lastHandledScrollNonce = scrollToBottomNonce
-            listState.animateScrollToItem(totalCount - 1)
-        } else if (isAnchoredNearBottom || !isGenerating) {
-            listState.scrollToItem(totalCount - 1)
+            if (isGenerating) {
+                listState.scrollToItem(totalCount - 1, scrollOffset = 1_000_000)
+            } else {
+                listState.animateScrollToItem(totalCount - 1, scrollOffset = 1_000_000)
+            }
+        } else if (isGenerating || justFinishedGenerating) {
+            listState.scrollToItem(totalCount - 1, scrollOffset = 1_000_000)
         }
     }
 
-    LaunchedEffect(streamingContent) {
-        if (isGenerating && totalCount > 0 && isAnchoredNearBottom) {
-            delay(48)
-            listState.scrollToItem(totalCount - 1)
+    // Also follow line-wrap height expansions asynchronously during word-reveal sweep animation.
+    LaunchedEffect(isGenerating) {
+        if (!isGenerating) return@LaunchedEffect
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            Triple(info.totalItemsCount, last?.index ?: -1, last?.size ?: 0)
+        }.collect { (count, _, _) ->
+            if (count > 0) {
+                listState.scrollToItem(index = count - 1, scrollOffset = 1_000_000)
+            }
         }
     }
 
@@ -397,12 +406,10 @@ fun ChatMessageList(
                 enableThinkingMode = enableThinkingMode,
                 isGenerating = isGenerating,
                 enableSweep = enableSweep,
-                sweepRevealStyle = sweepRevealStyle,
                 sweepDurationMs = sweepDurationMs,
-                sweepEdgeSoftness = sweepEdgeSoftness,
-                sweepShimmerIntensity = sweepShimmerIntensity,
-                sweepBlurRadiusDp = sweepBlurRadiusDp,
                 sweepInactiveOpacity = sweepInactiveOpacity,
+                chatFontSizeSp = chatFontSizeSp,
+                chatLineSpacingMultiplier = chatLineSpacingMultiplier,
                 onRequestEdit = if (msg.role == MessageRole.USER) {
                     { editingMessage = msg }
                 } else {
@@ -416,12 +423,10 @@ fun ChatMessageList(
                     streamingContent = streamingContent,
                     enableThinkingMode = enableThinkingMode,
                     enableSweep = enableSweep,
-                    sweepRevealStyle = sweepRevealStyle,
                     sweepDurationMs = sweepDurationMs,
-                    sweepEdgeSoftness = sweepEdgeSoftness,
-                    sweepShimmerIntensity = sweepShimmerIntensity,
-                    sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
+                    chatFontSizeSp = chatFontSizeSp,
+                    chatLineSpacingMultiplier = chatLineSpacingMultiplier,
                 )
             }
         }
@@ -444,12 +449,10 @@ private fun StreamingAssistantRow(
     streamingContent: String,
     enableThinkingMode: Boolean,
     enableSweep: Boolean,
-    sweepRevealStyle: SweepRevealStyle,
     sweepDurationMs: Int,
-    sweepEdgeSoftness: Float,
-    sweepShimmerIntensity: Float,
-    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
+    chatFontSizeSp: Float,
+    chatLineSpacingMultiplier: Float,
 ) {
     MessageItemRow(
         role = MessageRole.ASSISTANT,
@@ -461,12 +464,10 @@ private fun StreamingAssistantRow(
         isGenerating = true,
         isStreamingRow = true,
         enableSweep = enableSweep,
-        sweepRevealStyle = sweepRevealStyle,
         sweepDurationMs = sweepDurationMs,
-        sweepEdgeSoftness = sweepEdgeSoftness,
-        sweepShimmerIntensity = sweepShimmerIntensity,
-        sweepBlurRadiusDp = sweepBlurRadiusDp,
         sweepInactiveOpacity = sweepInactiveOpacity,
+        chatFontSizeSp = chatFontSizeSp,
+        chatLineSpacingMultiplier = chatLineSpacingMultiplier,
         onRequestEdit = null,
     )
 }
@@ -483,12 +484,10 @@ private fun MessageItemRow(
     isGenerating: Boolean,
     isStreamingRow: Boolean = false,
     enableSweep: Boolean = false,
-    sweepRevealStyle: SweepRevealStyle = SweepRevealStyle.SLIDING_CURTAIN,
-    sweepDurationMs: Int = 220,
-    sweepEdgeSoftness: Float = 0.24f,
-    sweepShimmerIntensity: Float = 0.65f,
-    sweepBlurRadiusDp: Float = 3.5f,
+    sweepDurationMs: Int = 175,
     sweepInactiveOpacity: Float = 0.0f,
+    chatFontSizeSp: Float = 16f,
+    chatLineSpacingMultiplier: Float = 1.5f,
     onRequestEdit: (() -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -522,7 +521,10 @@ private fun MessageItemRow(
                 ) {
                     LoomText(
                         text = content,
-                        style = LoomTheme.typography.bodyLarge,
+                        style = LoomTheme.typography.bodyLarge.copy(
+                            fontSize = chatFontSizeSp.sp,
+                            lineHeight = (chatFontSizeSp * chatLineSpacingMultiplier).sp,
+                        ),
                         color = LoomTheme.colors.onSurface,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                     )
@@ -584,12 +586,10 @@ private fun MessageItemRow(
                         enableThinkingMode = enableThinkingMode,
                         isStreamingRow = isStreamingRow,
                         enableSweep = enableSweep,
-                        sweepRevealStyle = sweepRevealStyle,
                         sweepDurationMs = sweepDurationMs,
-                        sweepEdgeSoftness = sweepEdgeSoftness,
-                        sweepShimmerIntensity = sweepShimmerIntensity,
-                        sweepBlurRadiusDp = sweepBlurRadiusDp,
                         sweepInactiveOpacity = sweepInactiveOpacity,
+                        chatFontSizeSp = chatFontSizeSp,
+                        chatLineSpacingMultiplier = chatLineSpacingMultiplier,
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
@@ -684,12 +684,10 @@ private fun FormattedAssistantContent(
     enableThinkingMode: Boolean,
     isStreamingRow: Boolean,
     enableSweep: Boolean,
-    sweepRevealStyle: SweepRevealStyle,
     sweepDurationMs: Int,
-    sweepEdgeSoftness: Float,
-    sweepShimmerIntensity: Float,
-    sweepBlurRadiusDp: Float,
     sweepInactiveOpacity: Float,
+    chatFontSizeSp: Float,
+    chatLineSpacingMultiplier: Float,
 ) {
     val parsed = remember(content, enableThinkingMode) {
         ThoughtParser.parse(content)
@@ -761,12 +759,10 @@ private fun FormattedAssistantContent(
                     markdown = displayBody.ifEmpty { "..." },
                     isStreamingRow = isStreamingRow,
                     enableSweep = enableSweep,
-                    sweepRevealStyle = sweepRevealStyle,
                     sweepDurationMs = sweepDurationMs,
-                    sweepEdgeSoftness = sweepEdgeSoftness,
-                    sweepShimmerIntensity = sweepShimmerIntensity,
-                    sweepBlurRadiusDp = sweepBlurRadiusDp,
                     sweepInactiveOpacity = sweepInactiveOpacity,
+                    chatFontSizeSp = chatFontSizeSp,
+                    chatLineSpacingMultiplier = chatLineSpacingMultiplier,
                 )
             }
         }

@@ -10,6 +10,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -21,6 +24,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ModelRole
 import com.example.ui.components.AppDrawerContent
@@ -61,6 +68,18 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     var showBenchmarkSheet by rememberSaveable { mutableStateOf(false) }
     var showTechnicalLogsSheet by rememberSaveable { mutableStateOf(false) }
     var pendingImportRole by remember { mutableStateOf(ModelRole.CHAT) }
+
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboardOnTouchModifier = remember(focusManager, keyboardController) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                focusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
+    }
 
     val modelPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -132,20 +151,22 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
         LoomScaffold(
             snackbarHost = { LoomSnackbarHost(snackbarHostState) },
             topBar = {
-                ChatTopBar(
-                    modelState = modelState,
-                    loreCount = loreEntries.size,
-                    isUpdatingLore = uiState.isUpdatingLorebook,
-                    showTelemetry = tuning.showTelemetryStrip,
-                    onOpenDrawer = { drawerOpen = true },
-                    onOpenModelSheet = {
-                        modelSheetTab = 0
-                        showModelSheet = true
-                    },
-                    onOpenLorebook = { showLorebookSheet = true },
-                    onToggleTelemetry = { viewModel.toggleTelemetryStrip() },
-                    onNewChat = { viewModel.startNewChat() },
-                )
+                Box(modifier = dismissKeyboardOnTouchModifier) {
+                    ChatTopBar(
+                        modelState = modelState,
+                        loreCount = loreEntries.size,
+                        isUpdatingLore = uiState.isUpdatingLorebook,
+                        showTelemetry = tuning.showTelemetryStrip,
+                        onOpenDrawer = { drawerOpen = true },
+                        onOpenModelSheet = {
+                            modelSheetTab = 0
+                            showModelSheet = true
+                        },
+                        onOpenLorebook = { showLorebookSheet = true },
+                        onToggleTelemetry = { viewModel.toggleTelemetryStrip() },
+                        onNewChat = { viewModel.startNewChat() },
+                    )
+                }
             },
             bottomBar = {
                 ComposerBar(
@@ -163,7 +184,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                 )
             },
         ) { bodyModifier ->
-            Column(modifier = bodyModifier.fillMaxSize()) {
+            Column(modifier = bodyModifier.then(dismissKeyboardOnTouchModifier).fillMaxSize()) {
                 AnimatedVisibility(
                     visible = tuning.showTelemetryStrip,
                     enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
@@ -199,12 +220,10 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         isGenerating = uiState.isGenerating,
                         enableThinkingMode = tuning.enableThinkingMode,
                         enableSweep = tuning.isSweepEffectivelyEnabled,
-                        sweepRevealStyle = tuning.sweepRevealStyle,
-                        sweepDurationMs = tuning.sweepDurationMs,
-                        sweepEdgeSoftness = tuning.sweepEdgeSoftness,
-                        sweepShimmerIntensity = tuning.sweepShimmerIntensity,
-                        sweepBlurRadiusDp = tuning.sweepBlurRadiusDp,
+                        sweepDurationMs = tuning.derivedWordSweepDurationMs,
                         sweepInactiveOpacity = tuning.sweepInactiveOpacity,
+                        chatFontSizeSp = tuning.chatFontSizeSp,
+                        chatLineSpacingMultiplier = tuning.chatLineSpacingMultiplier,
                         scrollToBottomNonce = uiState.scrollToBottomNonce,
                         onEditAndRegenerate = { msgId, updatedText ->
                             viewModel.editUserMessageAndRegenerate(msgId, updatedText)
