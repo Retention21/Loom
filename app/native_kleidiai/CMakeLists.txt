@@ -105,11 +105,18 @@ target_link_options(loom_kleidiai_jni PRIVATE
     -Wl,-Bsymbolic
     -Wl,--exclude-libs,ALL
     -Wl,--gc-sections
+    -Wl,--icf=safe
 )
+
+if(LOOM_VULKAN_ACTIVE AND TARGET llama-common)
+    target_compile_options(llama-common PRIVATE -Os)
+endif()
 
 target_link_libraries(loom_kleidiai_jni PRIVATE
     llama
     llama-common
     android
     log
+    $<$<BOOL:${LOOM_VULKAN_ACTIVE}>:z>
+    $<$<BOOL:${LOOM_VK_SHADERS_LIB}>:${LOOM_VK_SHADERS_LIB}>
 )

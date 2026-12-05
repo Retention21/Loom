@@ -26,6 +26,9 @@ object LoomKleidiaiBridge {
     fun ensureLoaded(): Boolean {
         if (loaded) return true
         val res = runCatching {
+            // Preload optional companion Vulkan SPIR-V shader bundle (packaged on arm64-v8a)
+            // before dlopen'ing libloom_kleidiai_jni.so so its DT_NEEDED entry resolves cleanly.
+            runCatching { System.loadLibrary("loom_vk_shaders") }
             System.loadLibrary("loom_kleidiai_jni")
             val ok = nativeInitBackend()
             if (!ok) {
@@ -41,11 +44,12 @@ object LoomKleidiaiBridge {
             } else {
                 lastDiagnosticError = null
                 val hasKernels = runCatching { nativeHasKleidiai() }.getOrDefault(false)
+                val hasVulkan = runCatching { nativeHasVulkanSupport() }.getOrDefault(false)
                 val sysInfo = runCatching { nativeGetSystemInfo() }.getOrDefault("")
                 TechnicalLogManager.info(
                     category = TechnicalLogCategory.NATIVE,
                     tag = "KleidiAI",
-                    message = "Loaded libloom_kleidiai_jni.so successfully (KLEIDIAI kernels = $hasKernels)",
+                    message = "Loaded libloom_kleidiai_jni.so successfully (KLEIDIAI kernels = $hasKernels, Vulkan = $hasVulkan)",
                     details = sysInfo.takeIf { it.isNotBlank() },
                 )
             }
