@@ -648,4 +648,68 @@ class ExampleUnitTest {
         assertEquals(width, end.startPx, 0.01f)
         assertTrue(end.endPx > width)
     }
+
+    @Test
+    fun blockquoteLongItalicSpan_streamsProgressivelyWithoutStallingOrDumpingOneBurst() {
+        val hold = com.example.util.MarkdownStreamHoldBuffer()
+        val pacerAcc = com.example.llm.WordBufferAccumulator()
+        val tokens = listOf(
+            "> ",
+            "*The ",
+            "moon",
+            "light ",
+            "streamed ",
+            "through ",
+            "the ",
+            "window, ",
+            "casting ",
+            "soft ",
+            "silver ",
+            "patterns ",
+            "on ",
+            "the ",
+            "floor.*",
+        )
+        val emittedByHold = mutableListOf<String>()
+        val emittedWords = mutableListOf<String>()
+        for (tok in tokens) {
+            val heldReady = hold.accept(tok)
+            if (heldReady.isNotEmpty()) {
+                emittedByHold.add(heldReady)
+                emittedWords.addAll(pacerAcc.accept(heldReady))
+            }
+        }
+        val tailHold = hold.flush()
+        if (tailHold.isNotEmpty()) {
+            emittedByHold.add(tailHold)
+            emittedWords.addAll(pacerAcc.accept(tailHold))
+        }
+        emittedWords.addAll(pacerAcc.flushRemaining())
+
+        val combined = emittedWords.joinToString("")
+        assertEquals(
+            "> *The moonlight streamed through the window, casting soft silver patterns on the floor.*",
+            combined,
+        )
+        // Must stream in multiple incremental releases rather than stalling until the closing '*' at char ~88
+        assertTrue("Expected incremental releases, got $emittedByHold", emittedByHold.size >= 6)
+        assertTrue("Expected per-word emissions, got $emittedWords", emittedWords.size >= 10)
+        assertTrue("No queued unit should contain an entire stalled paragraph", emittedWords.none { it.length > 36 })
+    }
+
+    @Test
+    fun hardwareBackendDisplayNameForEngine_distinguishesVulkanAndOpenCl() {
+        assertEquals(
+            "GPU (Vulkan)",
+            com.example.data.model.HardwareBackend.GPU.displayNameForEngine(com.example.data.model.InferenceEngineType.LLAMA_CPP),
+        )
+        assertEquals(
+            "GPU (OpenCL)",
+            com.example.data.model.HardwareBackend.GPU.displayNameForEngine(com.example.data.model.InferenceEngineType.LITERT_LM),
+        )
+        assertEquals(
+            "CPU",
+            com.example.data.model.HardwareBackend.CPU.displayNameForEngine(com.example.data.model.InferenceEngineType.LLAMA_CPP),
+        )
+    }
 }

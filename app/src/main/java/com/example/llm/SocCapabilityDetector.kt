@@ -1,5 +1,7 @@
 package com.example.llm
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
 import java.util.Locale
@@ -45,7 +47,7 @@ data class SocCapabilityProfile(
             } else {
                 add("NEON ($isaList)")
             }
-            add("OpenCL GPU")
+            add("Vulkan + OpenCL GPU")
             add("mmap")
             if (adaptive120HzEnabled) add("60/120Hz")
         }
@@ -58,6 +60,9 @@ data class SocCapabilityProfile(
         runtimeActiveKleidiai: Boolean?,
         lastDiagnosticError: String?,
         adaptive120HzEnabled: Boolean = true,
+        androidVulkanVersion: String? = null,
+        nativeVulkanCompiled: Boolean = false,
+        vulkanDeviceName: String = "",
     ): String = buildString {
         appendLine("SoC: $socLabel ($archAbi)")
         appendLine(
@@ -85,6 +90,17 @@ data class SocCapabilityProfile(
                     "Standard baseline NEON selected"
             }
         )
+        val vulkanStatus = when {
+            nativeVulkanCompiled && vulkanDeviceName.isNotBlank() ->
+                "ggml-vulkan READY ($vulkanDeviceName${androidVulkanVersion?.let { " · $it" } ?: ""})"
+            nativeVulkanCompiled ->
+                "ggml-vulkan READY${androidVulkanVersion?.let { " ($it)" } ?: ""}"
+            androidVulkanVersion != null ->
+                "Device supports $androidVulkanVersion (native .so uses KleidiAI CPU fallback until rebuilt with GLSLC)"
+            else ->
+                "Not reported on this device"
+        }
+        appendLine("• GGUF (llama.cpp GPU): $vulkanStatus")
         appendLine(
             "• LiteRT-LM (GPU-Only): " + if (isEmulator) {
                 "Emulator detected (no OpenCL GPU delegate; use GGUF on llama.cpp)"
@@ -166,5 +182,20 @@ object SocCapabilityDetector {
             supportsFp16 = "fphp" in tokens || "asimdhp" in tokens,
             supportsSme = "sme" in tokens || "sme2" in tokens,
         )
+    }
+
+    fun queryAndroidVulkanVersion(context: Context): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
+        return runCatching {
+            val features = context.packageManager.systemAvailableFeatures
+            val vulkanFeature = features.firstOrNull {
+                it.name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION
+            } ?: return@runCatching null
+            val v = vulkanFeature.version
+            val major = (v shr 22) and 0x3FF
+            val minor = (v shr 12) and 0x3FF
+            val patch = v and 0xFFF
+            "Vulkan $major.$minor.$patch"
+        }.getOrNull()
     }
 }

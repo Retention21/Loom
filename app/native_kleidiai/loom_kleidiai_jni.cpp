@@ -50,9 +50,54 @@ int g_n_ctx = 2048;
 int g_n_batch = DEFAULT_BATCH_SIZE;
 int g_n_ubatch = DEFAULT_BATCH_SIZE;
 int g_flash_attn_mode = 0;
+int g_n_gpu_layers = 0;
+bool g_vulkan_active = false;
 llama_pos g_cur_pos = 0;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<bool> g_backend_initialized{false};
+
+std::vector<ggml_backend_dev_t> collect_cpu_only_devices() {
+    std::vector<ggml_backend_dev_t> devs;
+    const size_t count = ggml_backend_dev_count();
+    for (size_t i = 0; i < count; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (dev && ggml_backend_dev_type(dev) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+            devs.push_back(dev);
+        }
+    }
+    if (!devs.empty()) {
+        devs.push_back(nullptr);
+    }
+    return devs;
+}
+
+std::string query_vulkan_device_description() {
+#if LOOM_VULKAN_ENABLED
+    if (!llama_supports_gpu_offload()) {
+        return "";
+    }
+    const size_t count = ggml_backend_dev_count();
+    for (size_t i = 0; i < count; ++i) {
+        ggml_backend_dev_t dev = ggml_backend_dev_get(i);
+        if (!dev) continue;
+        const auto dtype = ggml_backend_dev_type(dev);
+        if (dtype == GGML_BACKEND_DEVICE_TYPE_GPU || dtype == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+            const char * name = ggml_backend_dev_name(dev);
+            const char * desc = ggml_backend_dev_description(dev);
+            const std::string name_s = name ? name : "";
+            const std::string desc_s = desc ? desc : "";
+            if (name_s.find("Vulkan") != std::string::npos ||
+                desc_s.find("Vulkan") != std::string::npos ||
+                desc_s.find("Mali") != std::string::npos ||
+                desc_s.find("Adreno") != std::string::npos ||
+                !desc_s.empty()) {
+                return desc_s.empty() ? name_s : desc_s;
+            }
+        }
+    }
+#endif
+    return "";
+}
 
 void set_last_error(const std::string & msg) {
     std::lock_guard<std::mutex> lock(g_error_mutex);
@@ -137,6 +182,8 @@ void release_locked() {
         g_model = nullptr;
     }
     g_cur_pos = 0;
+    g_n_gpu_layers = 0;
+    g_vulkan_active = false;
 }
 
 void shift_context_sliding() {
@@ -218,7 +265,8 @@ int load_model_internal(
     bool half_kv_cache,
     int n_batch,
     int n_ubatch,
-    int flash_attn_mode
+    int flash_attn_mode,
+    int n_gpu_layers = 0
 ) {
     clear_last_error();
     if (!g_backend_initialized.exchange(true)) {
@@ -228,14 +276,29 @@ int load_model_internal(
     }
     release_locked();
 
+    const std::string vulkan_desc = query_vulkan_device_description();
+    const bool vulkan_ready = !vulkan_desc.empty() && llama_supports_gpu_offload();
+    const int safe_gpu_layers = (vulkan_ready && n_gpu_layers > 0)
+        ? std::min(n_gpu_layers, 999)
+        : 0;
+
     llama_model_params mparams = llama_model_default_params();
     mparams.load_mode = use_mmap ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
     mparams.use_extra_bufts = true;
-    mparams.n_gpu_layers = 0;
+    mparams.n_gpu_layers = safe_gpu_layers;
+
+    // When n_gpu_layers == 0, strictly isolate execution to CPU devices so KleidiAI repacking runs untouched.
+    std::vector<ggml_backend_dev_t> cpu_only_devs;
+    if (safe_gpu_layers == 0) {
+        cpu_only_devs = collect_cpu_only_devices();
+        if (!cpu_only_devs.empty()) {
+            mparams.devices = cpu_only_devs.data();
+        }
+    }
 
     g_model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!g_model) {
-        LOGE("llama_model_load_from_file failed for %s", model_path.c_str());
+        LOGE("llama_model_load_from_file failed for %s (ngl=%d)", model_path.c_str(), safe_gpu_layers);
         if (g_last_error.empty()) {
             set_last_error("llama_model_load_from_file returned null for " + model_path);
         }
@@ -263,7 +326,7 @@ int load_model_internal(
 
     g_context = llama_init_from_model(g_model, cparams);
     if (!g_context) {
-        LOGE("llama_init_from_model failed (n_ctx=%d, n_batch=%d, n_ubatch=%d)", safe_ctx, safe_batch, safe_ubatch);
+        LOGE("llama_init_from_model failed (n_ctx=%d, n_batch=%d, n_ubatch=%d, ngl=%d)", safe_ctx, safe_batch, safe_ubatch, safe_gpu_layers);
         if (g_last_error.empty()) {
             set_last_error("llama_init_from_model returned null (reduce context length or disable Half KV Cache)");
         }
@@ -275,6 +338,8 @@ int load_model_internal(
     g_n_batch = safe_batch;
     g_n_ubatch = safe_ubatch;
     g_flash_attn_mode = flash_attn_mode;
+    g_n_gpu_layers = safe_gpu_layers;
+    g_vulkan_active = (safe_gpu_layers > 0 && vulkan_ready);
     g_cur_pos = 0;
     g_batch = common_batch(g_context);
     try {
@@ -287,8 +352,8 @@ int load_model_internal(
     }
     g_cancel_requested.store(false, std::memory_order_release);
 
-    LOGI("Loaded model cleanly: n_ctx=%d n_batch=%d n_ubatch=%d flash_attn=%d threads=%d q8_kv=%d",
-         g_n_ctx, g_n_batch, g_n_ubatch, g_flash_attn_mode, safe_threads, half_kv_cache ? 1 : 0);
+    LOGI("Loaded model cleanly: n_ctx=%d n_batch=%d n_ubatch=%d flash_attn=%d threads=%d q8_kv=%d ngl=%d vulkan=%d",
+         g_n_ctx, g_n_batch, g_n_ubatch, g_flash_attn_mode, safe_threads, half_kv_cache ? 1 : 0, g_n_gpu_layers, g_vulkan_active ? 1 : 0);
     return 0;
 }
 
@@ -361,6 +426,43 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeSupportsThinkingTemplate(JNIEnv *,
 JNIEXPORT jboolean JNICALL
 Java_com_example_llm_LoomKleidiaiBridge_nativeHasExtendedControls(JNIEnv *, jobject) {
     return JNI_TRUE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeHasVulkanSupport(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+#if LOOM_VULKAN_ENABLED
+    if (!g_backend_initialized.exchange(true)) {
+        llama_log_set(kleidiai_log_callback, nullptr);
+        ggml_backend_load_all();
+        llama_backend_init();
+    }
+    return query_vulkan_device_description().empty() ? JNI_FALSE : JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGetVulkanDeviceName(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+#if LOOM_VULKAN_ENABLED
+    if (!g_backend_initialized.exchange(true)) {
+        llama_log_set(kleidiai_log_callback, nullptr);
+        ggml_backend_load_all();
+        llama_backend_init();
+    }
+    const std::string desc = query_vulkan_device_description();
+    return env->NewStringUTF(desc.c_str());
+#else
+    return env->NewStringUTF("");
+#endif
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeIsVulkanActive(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return (g_model != nullptr && g_context != nullptr && g_vulkan_active) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jint JNICALL
@@ -436,7 +538,8 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModelEx(
             half_kv_cache == JNI_TRUE,
             static_cast<int>(n_batch),
             static_cast<int>(n_ubatch),
-            static_cast<int>(flash_attn_mode)
+            static_cast<int>(flash_attn_mode),
+            0
         );
     } catch (const std::exception & e) {
         set_last_error(e.what());
@@ -445,6 +548,53 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModelEx(
         return -2;
     } catch (...) {
         set_last_error("Unknown C++ exception during nativeLoadModelEx");
+        release_locked();
+        return -2;
+    }
+}
+
+JNIEXPORT jint JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModelVulkanEx(
+    JNIEnv * env,
+    jobject,
+    jstring j_path,
+    jint n_ctx,
+    jint n_threads,
+    jboolean use_mmap,
+    jboolean half_kv_cache,
+    jint n_batch,
+    jint n_ubatch,
+    jint flash_attn_mode,
+    jint n_gpu_layers
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        const char * path = env->GetStringUTFChars(j_path, nullptr);
+        if (!path) {
+            set_last_error("Invalid null model path");
+            return 1;
+        }
+        std::string model_path(path);
+        env->ReleaseStringUTFChars(j_path, path);
+
+        return load_model_internal(
+            model_path,
+            static_cast<int>(n_ctx),
+            static_cast<int>(n_threads),
+            use_mmap == JNI_TRUE,
+            half_kv_cache == JNI_TRUE,
+            static_cast<int>(n_batch),
+            static_cast<int>(n_ubatch),
+            static_cast<int>(flash_attn_mode),
+            static_cast<int>(n_gpu_layers)
+        );
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        LOGE("nativeLoadModelVulkanEx exception: %s", e.what());
+        release_locked();
+        return -2;
+    } catch (...) {
+        set_last_error("Unknown C++ exception during nativeLoadModelVulkanEx");
         release_locked();
         return -2;
     }
@@ -504,6 +654,10 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadDraftModel(
         mparams.load_mode = (use_mmap == JNI_TRUE) ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
         mparams.use_extra_bufts = true;
         mparams.n_gpu_layers = 0;
+        std::vector<ggml_backend_dev_t> cpu_only_devs = collect_cpu_only_devices();
+        if (!cpu_only_devs.empty()) {
+            mparams.devices = cpu_only_devs.data();
+        }
 
         g_draft_model = llama_model_load_from_file(draft_path.c_str(), mparams);
         if (!g_draft_model) {

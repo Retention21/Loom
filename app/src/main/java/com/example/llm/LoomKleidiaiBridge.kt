@@ -87,6 +87,9 @@ object LoomKleidiaiBridge {
     @Volatile
     private var extendedControlsSupported: Boolean? = null
 
+    @Volatile
+    private var vulkanSupported: Boolean? = null
+
     fun hasExtendedControls(): Boolean {
         if (!ensureLoaded()) return false
         extendedControlsSupported?.let { return it }
@@ -100,6 +103,30 @@ object LoomKleidiaiBridge {
         return supported
     }
 
+    fun hasVulkanSupport(): Boolean {
+        if (!ensureLoaded()) return false
+        vulkanSupported?.let { return it }
+        val supported = runCatching { nativeHasVulkanSupport() }.getOrElse { false }
+        vulkanSupported = supported
+        val devName = if (supported) vulkanDeviceName() else ""
+        TechnicalLogManager.info(
+            category = TechnicalLogCategory.NATIVE,
+            tag = "Vulkan",
+            message = "Native ggml-vulkan capability = $supported" + if (devName.isNotBlank()) " ($devName)" else "",
+        )
+        return supported
+    }
+
+    fun vulkanDeviceName(): String {
+        if (!ensureLoaded()) return ""
+        return runCatching { nativeGetVulkanDeviceName() }.getOrDefault("")
+    }
+
+    fun isVulkanActiveForLoadedModel(): Boolean {
+        if (!loaded) return false
+        return runCatching { nativeIsVulkanActive() }.getOrDefault(false)
+    }
+
     fun loadModelWithConfig(
         modelPath: String,
         nCtx: Int,
@@ -109,8 +136,30 @@ object LoomKleidiaiBridge {
         batchSize: Int,
         ubatchSize: Int,
         flashAttnMode: Int,
+        gpuLayers: Int = 0,
     ): Int {
         if (!ensureLoaded()) return -1
+        if (gpuLayers > 0 && hasVulkanSupport()) {
+            val vulkanAttempt = runCatching {
+                nativeLoadModelVulkanEx(
+                    modelPath = modelPath,
+                    nCtx = nCtx,
+                    nThreads = nThreads,
+                    useMmap = useMmap,
+                    halfKvCache = halfKvCache,
+                    nBatch = batchSize,
+                    nUbatch = ubatchSize,
+                    flashAttnMode = flashAttnMode,
+                    nGpuLayers = gpuLayers.coerceIn(1, 999),
+                )
+            }
+            vulkanAttempt.onSuccess { rc ->
+                return rc
+            }.onFailure { err ->
+                recordError("nativeLoadModelVulkanEx unavailable/failed: ${err.message}")
+                return -4
+            }
+        }
         return if (hasExtendedControls()) {
             runCatching {
                 nativeLoadModelEx(
@@ -203,6 +252,12 @@ object LoomKleidiaiBridge {
 
     external fun nativeHasExtendedControls(): Boolean
 
+    external fun nativeHasVulkanSupport(): Boolean
+
+    external fun nativeGetVulkanDeviceName(): String
+
+    external fun nativeIsVulkanActive(): Boolean
+
     external fun nativeGetSystemInfo(): String
 
     external fun nativeGetLastError(): String
@@ -226,6 +281,18 @@ object LoomKleidiaiBridge {
         nBatch: Int,
         nUbatch: Int,
         flashAttnMode: Int,
+    ): Int
+
+    external fun nativeLoadModelVulkanEx(
+        modelPath: String,
+        nCtx: Int,
+        nThreads: Int,
+        useMmap: Boolean,
+        halfKvCache: Boolean,
+        nBatch: Int,
+        nUbatch: Int,
+        flashAttnMode: Int,
+        nGpuLayers: Int,
     ): Int
 
     external fun nativeGetCurrentKvPos(): Int

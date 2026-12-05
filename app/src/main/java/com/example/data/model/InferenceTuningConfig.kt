@@ -28,6 +28,7 @@ data class InferenceTuningConfig(
     val useMmap: Boolean = true,
     // Advanced kernel & precision controls
     val enableKleidiai: Boolean = SocCapabilityDetector.detectedProfile.supportsKleidiaiByDefault,
+    val vulkanGpuLayers: Int = 99,
     val halfKvCache: Boolean = false,
     val useFp16Activations: Boolean = false,
     val batchSize: Int = 512,

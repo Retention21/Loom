@@ -25,6 +25,8 @@ set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 
+option(LOOM_ENABLE_VULKAN "Enable ggml-vulkan GPU backend alongside ARM KleidiAI CPU" ON)
+
 if(ANDROID_ABI STREQUAL "arm64-v8a")
     set(GGML_SYSTEM_ARCH "ARM" CACHE STRING "" FORCE)
     set(GGML_CPU_KLEIDIAI ON CACHE BOOL "" FORCE)
@@ -33,6 +35,42 @@ elseif(ANDROID_ABI STREQUAL "x86_64")
     set(GGML_CPU_KLEIDIAI OFF CACHE BOOL "" FORCE)
 else()
     message(FATAL_ERROR "Unsupported ANDROID_ABI: ${ANDROID_ABI}")
+endif()
+
+set(LOOM_VULKAN_ACTIVE OFF)
+if(LOOM_ENABLE_VULKAN AND ANDROID_ABI STREQUAL "arm64-v8a")
+    if(NOT DEFINED Vulkan_GLSLC_EXECUTABLE OR NOT EXISTS "${Vulkan_GLSLC_EXECUTABLE}")
+        set(_loom_ndk_root "")
+        if(DEFINED CMAKE_ANDROID_NDK AND EXISTS "${CMAKE_ANDROID_NDK}")
+            set(_loom_ndk_root "${CMAKE_ANDROID_NDK}")
+        elseif(DEFINED ANDROID_NDK AND EXISTS "${ANDROID_NDK}")
+            set(_loom_ndk_root "${ANDROID_NDK}")
+        elseif(DEFINED ENV{ANDROID_NDK_HOME} AND EXISTS "$ENV{ANDROID_NDK_HOME}")
+            set(_loom_ndk_root "$ENV{ANDROID_NDK_HOME}")
+        elseif(DEFINED ENV{ANDROID_NDK} AND EXISTS "$ENV{ANDROID_NDK}")
+            set(_loom_ndk_root "$ENV{ANDROID_NDK}")
+        endif()
+
+        find_program(Vulkan_GLSLC_EXECUTABLE
+            NAMES glslc glslc.exe
+            HINTS
+                "${_loom_ndk_root}/shader-tools/linux-x86_64"
+                "${_loom_ndk_root}/shader-tools/darwin-arm64"
+                "${_loom_ndk_root}/shader-tools/darwin-x86_64"
+                "${_loom_ndk_root}/shader-tools/windows-x86_64"
+        )
+    endif()
+
+    if(Vulkan_GLSLC_EXECUTABLE AND EXISTS "${Vulkan_GLSLC_EXECUTABLE}")
+        set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+        set(LOOM_VULKAN_ACTIVE ON)
+        message(STATUS "Loom native_kleidiai: Vulkan GPU enabled (glslc=${Vulkan_GLSLC_EXECUTABLE}) alongside KleidiAI CPU")
+    else()
+        set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+        message(WARNING "Loom native_kleidiai: LOOM_ENABLE_VULKAN=ON but glslc not found; building KleidiAI CPU only")
+    endif()
+else()
+    set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
 endif()
 
 add_subdirectory(${LLAMA_SRC} build-llama EXCLUDE_FROM_ALL)
@@ -45,6 +83,8 @@ target_compile_definitions(loom_kleidiai_jni PRIVATE
     $<$<BOOL:${GGML_CPU_KLEIDIAI}>:GGML_USE_CPU_KLEIDIAI>
     $<$<BOOL:${GGML_CPU_KLEIDIAI}>:LOOM_KLEIDIAI_ENABLED=1>
     $<$<NOT:$<BOOL:${GGML_CPU_KLEIDIAI}>>:LOOM_KLEIDIAI_ENABLED=0>
+    $<$<BOOL:${LOOM_VULKAN_ACTIVE}>:LOOM_VULKAN_ENABLED=1>
+    $<$<NOT:$<BOOL:${LOOM_VULKAN_ACTIVE}>>:LOOM_VULKAN_ENABLED=0>
 )
 
 target_compile_options(loom_kleidiai_jni PRIVATE

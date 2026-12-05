@@ -363,7 +363,12 @@ private fun ModelConfigCard(
                     selected = model.preferredEngine == InferenceEngineType.LLAMA_CPP,
                     enabled = model.format == ModelFormat.GGUF,
                     onClick = {
-                        onConfigurePreLoad(InferenceEngineType.LLAMA_CPP, HardwareBackend.CPU)
+                        val targetBackend = if (model.preferredEngine == InferenceEngineType.LLAMA_CPP) {
+                            model.preferredBackend
+                        } else {
+                            HardwareBackend.CPU
+                        }
+                        onConfigurePreLoad(InferenceEngineType.LLAMA_CPP, targetBackend)
                     },
                     label = {
                         LoomText(
@@ -375,16 +380,21 @@ private fun ModelConfigCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val gpuLabel = if (model.preferredEngine == InferenceEngineType.LLAMA_CPP) {
+                    "GPU (Vulkan)"
+                } else {
+                    "GPU (OpenCL)"
+                }
                 LoomFilterChip(
                     selected = model.preferredEngine == InferenceEngineType.LITERT_LM || model.preferredBackend == HardwareBackend.GPU,
-                    enabled = model.preferredEngine == InferenceEngineType.LITERT_LM,
+                    enabled = true,
                     onClick = {
-                        onConfigurePreLoad(InferenceEngineType.LITERT_LM, HardwareBackend.GPU)
+                        onConfigurePreLoad(model.preferredEngine, HardwareBackend.GPU)
                     },
                     leadingIcon = {
                         LoomIcon(LoomIcons.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                     },
-                    label = { LoomText("GPU (OpenCL)", style = LoomTheme.typography.labelMedium) },
+                    label = { LoomText(gpuLabel, style = LoomTheme.typography.labelMedium) },
                 )
                 LoomFilterChip(
                     selected = model.preferredEngine == InferenceEngineType.LLAMA_CPP && model.preferredBackend == HardwareBackend.CPU,
@@ -921,14 +931,20 @@ private fun AdvancedTabContent(
     onOpenBenchmark: () -> Unit,
     onOpenTechnicalLogs: () -> Unit,
 ) {
+    val context = LocalContext.current
     var infoDialog by remember { mutableStateOf<TuningInfoDialogData?>(null) }
     val cpuProfile = remember { CpuTopologyHelper.detectedProfile }
     val socProfile = remember { SocCapabilityDetector.detectedProfile }
     val nativeKleidiaiPresent = remember { LoomKleidiaiBridge.hasKleidiaiKernels() }
+    val nativeVulkanPresent = remember { LoomKleidiaiBridge.hasVulkanSupport() }
+    val vulkanDeviceName = remember { LoomKleidiaiBridge.vulkanDeviceName() }
+    val androidVulkanVersion = remember { SocCapabilityDetector.queryAndroidVulkanVersion(context) }
 
     val needsKleidiaiReload = modelState.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP &&
-        modelState.loadedWithKleidiai != null &&
-        modelState.loadedWithKleidiai != tuning.enableKleidiai
+        ((modelState.loadedWithKleidiai != null && modelState.loadedWithKleidiai != tuning.enableKleidiai) ||
+            (modelState.activeBackend == HardwareBackend.GPU &&
+                modelState.loadedVulkanGpuLayers != null &&
+                modelState.loadedVulkanGpuLayers != tuning.vulkanGpuLayers))
 
     Column(
         modifier = Modifier
@@ -968,6 +984,9 @@ private fun AdvancedTabContent(
                                 runtimeActiveKleidiai = modelState.loadedWithKleidiai,
                                 lastDiagnosticError = LoomKleidiaiBridge.lastDiagnosticError,
                                 adaptive120HzEnabled = false,
+                                androidVulkanVersion = androidVulkanVersion,
+                                nativeVulkanCompiled = nativeVulkanPresent,
+                                vulkanDeviceName = vulkanDeviceName,
                             ),
                         )
                     },
@@ -990,11 +1009,53 @@ private fun AdvancedTabContent(
             onShowInfo = {
                 infoDialog = TuningInfoDialogData(
                     title = "ARM KleidiAI Micro-Kernels",
-                    body = "Uses Loom's custom NDK build of llama.cpp with ARM KleidiAI (DotProd, i8mm, SVE, SME/SME2 runtime HWCAP dispatch) for faster quantized matmul and weight repacking. Turning this off reverts to standard NEON. Auto-applies on your next message or via the Reload button.",
+                    body = "Uses Loom's custom NDK build of llama.cpp with ARM KleidiAI (DotProd, i8mm, SVE, SME/SME2 runtime HWCAP dispatch) for faster quantized matmul and weight repacking. Works alongside Vulkan for any CPU-resident layers. Turning this off reverts CPU layers to standard NEON.",
                 )
             },
             modifier = Modifier.testTag("kleidiai_switch"),
         )
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                LoomText(
+                    text = "Vulkan GPU Layers (GGUF): ${if (tuning.vulkanGpuLayers >= 99) "All" else "${tuning.vulkanGpuLayers}"}",
+                    style = LoomTheme.typography.bodyMedium,
+                )
+                LoomIconButton(
+                    onClick = {
+                        infoDialog = TuningInfoDialogData(
+                            title = "Vulkan GPU Offload Layers (-ngl)",
+                            body = "Controls how many transformer layers offload to GPU (Vulkan) when GPU is selected for a .gguf model in Models & Engine. On Mali GPUs with shared LPDDR5 (like Dimensity 7200 / Mali-G610), partial offload (e.g., 16 or 24 layers) can pair GPU prefill with KleidiAI CPU decode; 'All' offloads every layer. Falls back safely to KleidiAI CPU if native Vulkan shaders are unavailable.",
+                        )
+                    },
+                ) {
+                    LoomIcon(
+                        imageVector = LoomIcons.Info,
+                        contentDescription = "Vulkan GPU layers info",
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(8 to "8 Layers", 16 to "16 Layers", 24 to "24 Layers", 99 to "All (99)").forEach { (layers, label) ->
+                    LoomFilterChip(
+                        selected = tuning.vulkanGpuLayers == layers,
+                        onClick = { onUpdateTuning { it.copy(vulkanGpuLayers = layers) } },
+                        label = { LoomText(label, style = LoomTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("vulkan_ngl_chip_$layers"),
+                    )
+                }
+            }
+        }
 
         if (needsKleidiaiReload) {
             LoomFilledTonalButton(

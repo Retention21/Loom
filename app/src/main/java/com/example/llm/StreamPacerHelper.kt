@@ -20,15 +20,22 @@ internal class WordBufferAccumulator {
                 pending.append(ch)
                 val snapshot = pending.toString()
                 val hasContent = snapshot.any { !it.isWhitespace() }
-                // Only emit on whitespace if no inline markdown span is open, OR if buffer exceeds safety cap.
-                if (hasContent && (!MarkdownStreamHoldBuffer.hasOpenInlineSpan(snapshot.trimEnd()) || pending.length >= 96)) {
-                    ready.add(snapshot)
+                // Only emit on whitespace if no short inline span is open, OR if buffer exceeds safety cap.
+                if (hasContent && (!MarkdownStreamHoldBuffer.hasOpenInlineSpan(snapshot.trimEnd()) || pending.length >= MAX_PENDING_CHARS)) {
+                    ready.addAll(StreamPacerHelper.splitForSmoothPacing(snapshot))
                     pending.clear()
                 }
             } else {
                 pending.append(ch)
-                if (pending.length >= 96) {
-                    ready.add(pending.toString())
+                if (pending.length >= MAX_PENDING_CHARS && pending.any { it.isWhitespace() }) {
+                    val snapshot = pending.toString()
+                    val lastWs = snapshot.indexOfLast { it.isWhitespace() }
+                    if (lastWs >= 0) {
+                        ready.addAll(StreamPacerHelper.splitForSmoothPacing(snapshot.substring(0, lastWs + 1)))
+                        pending.delete(0, lastWs + 1)
+                    }
+                } else if (pending.length >= HARD_CAP_CHARS) {
+                    ready.addAll(StreamPacerHelper.splitForSmoothPacing(pending.toString()))
                     pending.clear()
                 }
             }
@@ -40,10 +47,15 @@ internal class WordBufferAccumulator {
         if (pending.isEmpty()) return emptyList()
         val tail = pending.toString()
         pending.clear()
-        return listOf(tail)
+        return StreamPacerHelper.splitForSmoothPacing(tail)
     }
 
     fun hasPending(): Boolean = pending.isNotEmpty()
+
+    private companion object {
+        const val MAX_PENDING_CHARS = 32
+        const val HARD_CAP_CHARS = 64
+    }
 }
 
 object StreamPacerHelper {

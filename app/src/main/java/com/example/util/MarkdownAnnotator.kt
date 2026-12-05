@@ -368,7 +368,7 @@ class MarkdownStreamHoldBuffer {
                     val closeIdx = raw.indexOf('`', i + 1)
                     val nlIdx = raw.indexOf('\n', i + 1)
                     if (closeIdx == -1 || (nlIdx != -1 && nlIdx < closeIdx)) {
-                        if ((nlIdx == -1) && (len - i < 120)) return i
+                        if ((nlIdx == -1) && (len - i < MAX_INLINE_CODE_HOLD_CHARS)) return i
                         i++
                         continue
                     }
@@ -385,8 +385,9 @@ class MarkdownStreamHoldBuffer {
                     }
                     val closeIdx = raw.indexOf(matchedDouble, i + matchedDouble.length)
                     val paraBreak = raw.indexOf("\n\n", i + matchedDouble.length)
+                    val nlIdx = raw.indexOf('\n', i + matchedDouble.length)
                     if (closeIdx == -1 || (paraBreak != -1 && paraBreak < closeIdx)) {
-                        if (paraBreak == -1 && (len - i < 140)) return i
+                        if (paraBreak == -1 && nlIdx == -1 && (len - i < MAX_DOUBLE_SPAN_HOLD_CHARS)) return i
                         i += matchedDouble.length
                         continue
                     }
@@ -408,7 +409,7 @@ class MarkdownStreamHoldBuffer {
                         }
                         val nlIdx = raw.indexOf('\n', i + 1)
                         if (closeIdx == -1 || (nlIdx != -1 && nlIdx < closeIdx)) {
-                            if (nlIdx == -1 && (len - i < 96)) return i
+                            if (nlIdx == -1 && (len - i < MAX_SINGLE_SPAN_HOLD_CHARS)) return i
                             i++
                             continue
                         }
@@ -423,7 +424,7 @@ class MarkdownStreamHoldBuffer {
                     val closeParen = if (closeBracket != -1) raw.indexOf(')', closeBracket + 2) else -1
                     val nlIdx = raw.indexOf('\n', i + 1)
                     if (closeParen == -1 || (nlIdx != -1 && nlIdx < closeParen)) {
-                        if (nlIdx == -1 && (len - i < 140)) return i
+                        if (nlIdx == -1 && (len - i < MAX_LINK_HOLD_CHARS)) return i
                         i++
                         continue
                     }
@@ -435,6 +436,11 @@ class MarkdownStreamHoldBuffer {
             }
             return len
         }
+
+        private const val MAX_SINGLE_SPAN_HOLD_CHARS = 22
+        private const val MAX_DOUBLE_SPAN_HOLD_CHARS = 28
+        private const val MAX_INLINE_CODE_HOLD_CHARS = 28
+        private const val MAX_LINK_HOLD_CHARS = 48
     }
 }
 

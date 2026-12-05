@@ -70,6 +70,7 @@ class LlamaCppEngineAdapter(
     private var sessionSnapshot: SessionSnapshot? = null
     private var loadedContextLength: Int = 2048
     private var useKleidiaiRuntime: Boolean = false
+    private var useVulkanRuntime: Boolean = false
     private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
     private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
@@ -85,7 +86,12 @@ class LlamaCppEngineAdapter(
         private set
 
     override val runtimeDetail: String
-        get() = if (useKleidiaiRuntime) "KleidiAI" else "NEON"
+        get() = when {
+            useVulkanRuntime && useKleidiaiRuntime -> "Vulkan + KleidiAI"
+            useVulkanRuntime -> "Vulkan"
+            useKleidiaiRuntime -> "KleidiAI"
+            else -> "NEON"
+        }
 
     private var loadedModelDisplayName: String = ""
 
@@ -107,11 +113,8 @@ class LlamaCppEngineAdapter(
         lastTurnBenchmark.set(null)
         LoomKleidiaiBridge.clearError()
 
-        val gpuFallbackNotice = if (model.preferredBackend == HardwareBackend.GPU) {
-            "GPU acceleration uses LiteRT-LM; llama.cpp is running on optimized ARM CPU."
-        } else {
-            null
-        }
+        val wantsVulkan = model.preferredBackend == HardwareBackend.GPU
+        var gpuFallbackNotice: String? = null
 
         val effectiveThreads = tuning.cpuThreads.coerceIn(1, 12)
         val nCtxSafe = contextLength.coerceAtLeast(256)
@@ -126,7 +129,7 @@ class LlamaCppEngineAdapter(
         TechnicalLogManager.info(
             category = TechnicalLogCategory.INFERENCE,
             tag = "llama.cpp",
-            message = "Loading ${model.displayName} (nCtx=$nCtxSafe, batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label}, threads=$effectiveThreads, halfKv=${tuning.halfKvCache}, kleidiai=${tuning.enableKleidiai})",
+            message = "Loading ${model.displayName} (backend=${model.preferredBackend.name}, ngl=${if (wantsVulkan) tuning.vulkanGpuLayers else 0}, nCtx=$nCtxSafe, batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label}, threads=$effectiveThreads, halfKv=${tuning.halfKvCache}, kleidiai=${tuning.enableKleidiai})",
             details = "Format=${model.format.label}, Size=${TelemetryHelper.formatBytes(model.fileSizeBytes)}",
         )
 
@@ -143,96 +146,143 @@ class LlamaCppEngineAdapter(
             }
 
         var kleidiaiFailureNotice: String? = null
-        if (tuning.enableKleidiai) {
+        if (tuning.enableKleidiai || wantsVulkan) {
             val bridgeLoaded = LoomKleidiaiBridge.ensureLoaded()
             if (!bridgeLoaded) {
                 kleidiaiFailureNotice = LoomKleidiaiBridge.lastDiagnosticError
-                    ?: "Native KleidiAI library unavailable on this ABI"
+                    ?: "Native KleidiAI/Vulkan library unavailable on this ABI"
                 TechnicalLogManager.warn(
                     category = TechnicalLogCategory.NATIVE,
                     tag = "KleidiAI",
-                    message = "KleidiAI requested but native bridge not loaded: $kleidiaiFailureNotice",
+                    message = "Native bridge not loaded: $kleidiaiFailureNotice",
                 )
             } else {
-                var rc = attemptNativeLoad(
-                    path = resolvedPath,
-                    nCtx = nCtxSafe,
-                    nThreads = effectiveThreads,
-                    useMmap = tuning.useMmap,
-                    halfKvCache = tuning.halfKvCache,
-                    nBatch = effectiveBatch,
-                    nUbatch = effectiveUbatch,
-                    flashAttnMode = flashAttnInt,
-                )
-                if (rc != 0 && resolvedPath.startsWith("/proc/self/fd/")) {
+                val nativeVulkanReady = wantsVulkan && LoomKleidiaiBridge.hasVulkanSupport()
+                if (wantsVulkan && !nativeVulkanReady) {
+                    val notice = "Vulkan native backend is not bundled in this libloom_kleidiai_jni.so build yet; running on ARM KleidiAI CPU."
+                    gpuFallbackNotice = notice
                     TechnicalLogManager.warn(
-                        category = TechnicalLogCategory.STORAGE,
-                        tag = "MMAP",
-                        message = "Content-provider FD mmap failed (rc=$rc); staging to private storage for real POSIX mmap",
+                        category = TechnicalLogCategory.NATIVE,
+                        tag = "Vulkan",
+                        message = notice,
                     )
-                    runCatching { activePfd?.close() }
-                    activePfd = null
-                    val stagedPath = stageUriToLocalFile(model)
-                    if (stagedPath != null) {
-                        resolvedPath = stagedPath
-                        rc = attemptNativeLoad(
-                            path = resolvedPath,
-                            nCtx = nCtxSafe,
-                            nThreads = effectiveThreads,
-                            useMmap = tuning.useMmap,
-                            halfKvCache = tuning.halfKvCache,
-                            nBatch = effectiveBatch,
-                            nUbatch = effectiveUbatch,
-                            flashAttnMode = flashAttnInt,
-                        )
-                    }
                 }
-                if (rc != 0) {
-                    TechnicalLogManager.warn(
-                        category = TechnicalLogCategory.STORAGE,
-                        tag = "MMAP",
-                        message = "POSIX mmap failed (rc=$rc); retrying with non-mmap buffered loading",
-                    )
-                    rc = attemptNativeLoad(
+
+                suspend fun loadWithMmapFallbacks(gpuLayersToTry: Int): Int {
+                    var rc = attemptNativeLoad(
                         path = resolvedPath,
                         nCtx = nCtxSafe,
                         nThreads = effectiveThreads,
-                        useMmap = false,
+                        useMmap = tuning.useMmap,
                         halfKvCache = tuning.halfKvCache,
                         nBatch = effectiveBatch,
                         nUbatch = effectiveUbatch,
                         flashAttnMode = flashAttnInt,
+                        gpuLayers = gpuLayersToTry,
                     )
+                    if (rc != 0 && resolvedPath.startsWith("/proc/self/fd/")) {
+                        TechnicalLogManager.warn(
+                            category = TechnicalLogCategory.STORAGE,
+                            tag = "MMAP",
+                            message = "Content-provider FD mmap failed (rc=$rc); staging to private storage for real POSIX mmap",
+                        )
+                        runCatching { activePfd?.close() }
+                        activePfd = null
+                        val stagedPath = stageUriToLocalFile(model)
+                        if (stagedPath != null) {
+                            resolvedPath = stagedPath
+                            rc = attemptNativeLoad(
+                                path = resolvedPath,
+                                nCtx = nCtxSafe,
+                                nThreads = effectiveThreads,
+                                useMmap = tuning.useMmap,
+                                halfKvCache = tuning.halfKvCache,
+                                nBatch = effectiveBatch,
+                                nUbatch = effectiveUbatch,
+                                flashAttnMode = flashAttnInt,
+                                gpuLayers = gpuLayersToTry,
+                            )
+                        }
+                    }
+                    if (rc != 0) {
+                        TechnicalLogManager.warn(
+                            category = TechnicalLogCategory.STORAGE,
+                            tag = "MMAP",
+                            message = "POSIX mmap failed (rc=$rc); retrying with non-mmap buffered loading",
+                        )
+                        rc = attemptNativeLoad(
+                            path = resolvedPath,
+                            nCtx = nCtxSafe,
+                            nThreads = effectiveThreads,
+                            useMmap = false,
+                            halfKvCache = tuning.halfKvCache,
+                            nBatch = effectiveBatch,
+                            nUbatch = effectiveUbatch,
+                            flashAttnMode = flashAttnInt,
+                            gpuLayers = gpuLayersToTry,
+                        )
+                    }
+                    return rc
+                }
+
+                var rc = -1
+                if (nativeVulkanReady) {
+                    val requestedGpuLayers = tuning.vulkanGpuLayers.coerceIn(1, 999)
+                    rc = loadWithMmapFallbacks(requestedGpuLayers)
+                    if (rc != 0) {
+                        val vulkanErr = LoomKleidiaiBridge.lastDiagnosticError ?: "rc=$rc"
+                        val notice = "Vulkan load failed ($vulkanErr); fell back cleanly to ARM KleidiAI CPU."
+                        gpuFallbackNotice = notice
+                        TechnicalLogManager.warn(
+                            category = TechnicalLogCategory.NATIVE,
+                            tag = "Vulkan",
+                            message = notice,
+                            details = vulkanErr,
+                        )
+                        runCatching { LoomKleidiaiBridge.nativeRelease() }
+                    }
+                }
+
+                if (rc != 0 && tuning.enableKleidiai) {
+                    rc = loadWithMmapFallbacks(0)
                 }
 
                 if (rc == 0) {
+                    val vulkanActive = LoomKleidiaiBridge.isVulkanActiveForLoadedModel()
+                    useVulkanRuntime = vulkanActive
                     useKleidiaiRuntime = true
                     loadedModelDisplayName = model.displayName
-                    onModelInitialized(model.id, contextLength, attachLegacySession = false)
+                    val resolvedBackend = if (vulkanActive) HardwareBackend.GPU else HardwareBackend.CPU
+                    onModelInitialized(model.id, contextLength, attachLegacySession = false, backend = resolvedBackend)
 
-                    val kernelNotice = if (LoomKleidiaiBridge.hasKleidiaiKernels()) {
-                        gpuFallbackNotice
+                    val kernelNotice = when {
+                        vulkanActive -> null
+                        LoomKleidiaiBridge.hasKleidiaiKernels() -> gpuFallbackNotice
+                        else -> gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+                    }
+                    val gpuInfo = if (vulkanActive) {
+                        "Vulkan (${LoomKleidiaiBridge.vulkanDeviceName().ifBlank { "GPU" }}, ngl=${tuning.vulkanGpuLayers})"
                     } else {
-                        gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+                        "KleidiAI CPU"
                     }
                     TechnicalLogManager.info(
                         category = TechnicalLogCategory.NATIVE,
-                        tag = "KleidiAI",
-                        message = "Model loaded with custom NDK KleidiAI runtime (batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label})",
-                        details = "Path: $resolvedPath\nKernels: ${LoomKleidiaiBridge.hasKleidiaiKernels()}\nNotice: $kernelNotice",
+                        tag = if (vulkanActive) "Vulkan" else "KleidiAI",
+                        message = "Model loaded via $gpuInfo (batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label})",
+                        details = "Path: $resolvedPath\nKernels: ${LoomKleidiaiBridge.hasKleidiaiKernels()}\nVulkanActive: $vulkanActive\nNotice: $kernelNotice",
                     )
                     return@withContext EngineLoadResult.Success(
-                        actualBackend = HardwareBackend.CPU,
+                        actualBackend = resolvedBackend,
                         fallbackNotice = kernelNotice,
                     )
                 }
 
                 val detail = LoomKleidiaiBridge.lastDiagnosticError ?: "rc=$rc"
-                kleidiaiFailureNotice = "KleidiAI fallback to NEON ($detail)"
+                kleidiaiFailureNotice = "Native load fallback to NEON ($detail)"
                 TechnicalLogManager.warn(
                     category = TechnicalLogCategory.NATIVE,
                     tag = "KleidiAI",
-                    message = "KleidiAI loading failed; falling back to legacy NEON",
+                    message = "Custom native loading failed; falling back to legacy NEON",
                     details = detail,
                 )
                 runCatching { LoomKleidiaiBridge.nativeRelease() }
@@ -251,9 +301,10 @@ class LlamaCppEngineAdapter(
 
         val loaded = runCatching { LlamaBridge.initGenerateModel(resolvedPath) }
         if (loaded.getOrDefault(false)) {
+            useVulkanRuntime = false
             useKleidiaiRuntime = false
             loadedModelDisplayName = model.displayName
-            onModelInitialized(model.id, contextLength, attachLegacySession = true)
+            onModelInitialized(model.id, contextLength, attachLegacySession = true, backend = HardwareBackend.CPU)
             TechnicalLogManager.info(
                 category = TechnicalLogCategory.INFERENCE,
                 tag = "llama.cpp",
@@ -287,11 +338,12 @@ class LlamaCppEngineAdapter(
         nBatch: Int,
         nUbatch: Int,
         flashAttnMode: Int,
+        gpuLayers: Int = 0,
     ): Int {
         TechnicalLogManager.debug(
             category = TechnicalLogCategory.NATIVE,
-            tag = "KleidiAI",
-            message = "attemptNativeLoad(useMmap=$useMmap, nCtx=$nCtx, batch=$nBatch, ubatch=$nUbatch, flash=$flashAttnMode, nThreads=$nThreads, halfKv=$halfKvCache)",
+            tag = if (gpuLayers > 0) "Vulkan" else "KleidiAI",
+            message = "attemptNativeLoad(useMmap=$useMmap, nCtx=$nCtx, batch=$nBatch, ubatch=$nUbatch, flash=$flashAttnMode, nThreads=$nThreads, halfKv=$halfKvCache, gpuLayers=$gpuLayers)",
             details = "Path: $path",
         )
         val result = runCatching {
@@ -304,6 +356,7 @@ class LlamaCppEngineAdapter(
                 batchSize = nBatch,
                 ubatchSize = nUbatch,
                 flashAttnMode = flashAttnMode,
+                gpuLayers = gpuLayers,
             )
         }
         val rc = result.getOrElse { err ->
@@ -312,13 +365,13 @@ class LlamaCppEngineAdapter(
         }
         if (rc != 0) {
             val nativeErr = LoomKleidiaiBridge.lastNativeError().takeIf { it.isNotBlank() }
-            LoomKleidiaiBridge.recordError(nativeErr ?: "nativeLoadModel rc=$rc (mmap=$useMmap)")
+            LoomKleidiaiBridge.recordError(nativeErr ?: "nativeLoadModel rc=$rc (mmap=$useMmap, ngl=$gpuLayers)")
         } else {
             LoomKleidiaiBridge.clearError()
             TechnicalLogManager.info(
                 category = TechnicalLogCategory.NATIVE,
-                tag = "KleidiAI",
-                message = "nativeLoadModel succeeded cleanly (rc=0, mmap=$useMmap)",
+                tag = if (gpuLayers > 0) "Vulkan" else "KleidiAI",
+                message = "nativeLoadModel succeeded cleanly (rc=0, mmap=$useMmap, ngl=$gpuLayers)",
             )
         }
         return rc
@@ -417,11 +470,12 @@ class LlamaCppEngineAdapter(
         modelId: Long,
         contextLength: Int,
         attachLegacySession: Boolean,
+        backend: HardwareBackend = HardwareBackend.CPU,
     ) {
         isModelLoaded.set(true)
         loadedContextLength = contextLength
         loadedModelId = modelId
-        activeBackend = HardwareBackend.CPU
+        activeBackend = backend
         sessionSnapshot = null
         activeSession = if (attachLegacySession) {
             runCatching { LlamaBridge.createSession("loom-chat") }.getOrNull()
@@ -957,6 +1011,8 @@ class LlamaCppEngineAdapter(
                 runCatching { LlamaBridge.shutdown() }
             }
         }
+        useVulkanRuntime = false
+        useVulkanRuntime = false
         useKleidiaiRuntime = false
         runCatching { activePfd?.close() }
         activePfd = null

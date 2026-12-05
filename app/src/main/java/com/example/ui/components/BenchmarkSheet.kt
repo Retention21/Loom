@@ -67,10 +67,11 @@ fun BenchmarkSheet(
     }
     var selectedBackend by remember(selectedModel?.id) {
         mutableStateOf(
-            if (selectedModel?.format == ModelFormat.LITERT_LM) HardwareBackend.GPU else HardwareBackend.CPU
+            if (selectedModel?.format == ModelFormat.LITERT_LM) HardwareBackend.GPU else (selectedModel?.preferredBackend ?: HardwareBackend.CPU)
         )
     }
     var enableKleidiai by remember { mutableStateOf(tuning.enableKleidiai) }
+    var vulkanGpuLayers by remember { mutableIntStateOf(tuning.vulkanGpuLayers) }
     var contextLength by remember { mutableIntStateOf(tuning.chatContextLength.coerceIn(1024, 8192)) }
     var halfKvCache by remember { mutableStateOf(tuning.halfKvCache) }
     var cpuThreads by remember { mutableIntStateOf(tuning.cpuThreads.coerceIn(1, 8)) }
@@ -85,7 +86,7 @@ fun BenchmarkSheet(
             selectedBackend = if (selectedModel.format == ModelFormat.LITERT_LM) {
                 HardwareBackend.GPU
             } else {
-                HardwareBackend.CPU
+                selectedModel.preferredBackend
             }
         }
     }
@@ -227,9 +228,14 @@ fun BenchmarkSheet(
                     )
                     LoomFilterChip(
                         selected = selectedBackend == HardwareBackend.GPU,
-                        enabled = !progress.isRunning && selectedEngine == InferenceEngineType.LITERT_LM,
+                        enabled = !progress.isRunning,
                         onClick = { selectedBackend = HardwareBackend.GPU },
-                        label = { LoomText("GPU (OpenCL)", style = LoomTheme.typography.labelMedium) },
+                        label = {
+                            LoomText(
+                                text = if (selectedEngine == InferenceEngineType.LLAMA_CPP) "GPU (Vulkan)" else "GPU (OpenCL)",
+                                style = LoomTheme.typography.labelMedium,
+                            )
+                        },
                     )
                     LoomFilterChip(
                         selected = selectedBackend == HardwareBackend.CPU,
@@ -240,6 +246,27 @@ fun BenchmarkSheet(
                 }
 
                 if (selectedEngine == InferenceEngineType.LLAMA_CPP) {
+                    if (selectedBackend == HardwareBackend.GPU) {
+                        LoomText(
+                            text = "Vulkan GPU Layers (${if (vulkanGpuLayers >= 99) "All" else vulkanGpuLayers})",
+                            style = LoomTheme.typography.labelLarge,
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            listOf(8 to "8 Layers", 16 to "16 Layers", 24 to "24 Layers", 99 to "All (99)").forEach { (layers, label) ->
+                                LoomFilterChip(
+                                    selected = vulkanGpuLayers == layers,
+                                    enabled = !progress.isRunning,
+                                    onClick = { vulkanGpuLayers = layers },
+                                    label = { LoomText(label, style = LoomTheme.typography.labelMedium) },
+                                    modifier = Modifier.testTag("bench_ngl_$layers"),
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -248,7 +275,7 @@ fun BenchmarkSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             LoomText("KleidiAI Micro-Kernels", style = LoomTheme.typography.bodyMedium)
                             LoomText(
-                                text = if (enableKleidiai) "KleidiAI NDK active" else "Standard NEON path",
+                                text = if (enableKleidiai) "KleidiAI NDK active (CPU / hybrid layers)" else "Standard NEON path",
                                 style = LoomTheme.typography.labelSmall,
                                 color = LoomTheme.colors.onSurfaceVariant,
                             )
@@ -426,6 +453,7 @@ fun BenchmarkSheet(
                                     engineType = selectedEngine,
                                     backend = selectedBackend,
                                     enableKleidiai = enableKleidiai,
+                                    vulkanGpuLayers = vulkanGpuLayers,
                                     contextLength = contextLength,
                                     halfKvCache = halfKvCache,
                                     cpuThreads = cpuThreads,

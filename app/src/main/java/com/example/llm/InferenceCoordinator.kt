@@ -70,6 +70,7 @@ data class ActiveModelState(
     val activeBackend: HardwareBackend? = null,
     val runtimeDetail: String? = null,
     val loadedWithKleidiai: Boolean? = null,
+    val loadedVulkanGpuLayers: Int? = null,
     val loadedBatchSize: Int? = null,
     val loadedUbatchSize: Int? = null,
     val loadedFlashAttention: FlashAttentionMode? = null,
@@ -151,11 +152,12 @@ class InferenceCoordinator(
         tuning: InferenceTuningConfig,
         isBenchmarkRun: Boolean = false,
     ): EngineLoadResult {
-        val backendDisplay = if (model.preferredEngine == InferenceEngineType.LITERT_LM) {
-            HardwareBackend.GPU.displayName
+        val effectiveBackend = if (model.preferredEngine == InferenceEngineType.LITERT_LM) {
+            HardwareBackend.GPU
         } else {
-            HardwareBackend.CPU.displayName
+            model.preferredBackend
         }
+        val backendDisplay = effectiveBackend.displayNameForEngine(model.preferredEngine)
         _modelState.update {
             it.copy(
                 isLoading = true,
@@ -196,7 +198,12 @@ class InferenceCoordinator(
                     activeBackend = result.actualBackend,
                     runtimeDetail = detail,
                     loadedWithKleidiai = if (latestModel.preferredEngine == InferenceEngineType.LLAMA_CPP) {
-                        detail?.startsWith("KleidiAI") == true
+                        detail?.contains("KleidiAI") == true
+                    } else {
+                        null
+                    },
+                    loadedVulkanGpuLayers = if (latestModel.preferredEngine == InferenceEngineType.LLAMA_CPP && result.actualBackend == HardwareBackend.GPU) {
+                        tuning.vulkanGpuLayers
                     } else {
                         null
                     },
@@ -268,10 +275,11 @@ class InferenceCoordinator(
         val effectiveCtx = tuning.effectiveContextLength(tuning.chatContextLength)
         val ggufParamMismatch = current != null &&
             current.preferredEngine == InferenceEngineType.LLAMA_CPP &&
-            tuning.enableKleidiai &&
+            (tuning.enableKleidiai || state.activeBackend == HardwareBackend.GPU) &&
             (state.loadedBatchSize != tuning.effectiveBatchSize(effectiveCtx) ||
                 state.loadedUbatchSize != tuning.effectiveUbatchSize(effectiveCtx) ||
-                state.loadedFlashAttention != tuning.flashAttentionMode)
+                state.loadedFlashAttention != tuning.flashAttentionMode ||
+                (current.preferredBackend == HardwareBackend.GPU && state.loadedVulkanGpuLayers != tuning.vulkanGpuLayers))
 
         if (current != null &&
             current.role == ModelRole.CHAT &&
@@ -323,7 +331,7 @@ class InferenceCoordinator(
         val enforcedBackend = if (config.engineType == InferenceEngineType.LITERT_LM) {
             HardwareBackend.GPU
         } else {
-            HardwareBackend.CPU
+            config.backend
         }
 
         val benchModel = targetModel.copy(
@@ -336,6 +344,7 @@ class InferenceCoordinator(
             chatContextLength = config.contextLength,
             cpuThreads = config.cpuThreads,
             enableKleidiai = config.enableKleidiai,
+            vulkanGpuLayers = config.vulkanGpuLayers,
             halfKvCache = config.halfKvCache,
             useFp16Activations = config.useFp16Activations,
             batchSize = clampedBatch,

@@ -436,9 +436,9 @@ fun SweepRevealText(
 
     val lines = remember(annotated) { sliceAnnotatedIntoLinesAndWords(annotated) }
     val totalWords = remember(lines) { lines.sumOf { it.words.size } }
-    // If sweep attaches mid-stream on an existing multi-word block, only animate words appended onward.
+    // If sweep attaches mid-stream on an existing large block, only animate words appended onward.
     val initialCutoff by remember {
-        mutableIntStateOf(if (totalWords > 3) totalWords else 0)
+        mutableIntStateOf(if (totalWords > 8) totalWords else 0)
     }
     val durationMs = sweepDurationMs.coerceIn(80, 650)
     val baseOpacity = sweepInactiveOpacity.coerceIn(0f, 0.6f)

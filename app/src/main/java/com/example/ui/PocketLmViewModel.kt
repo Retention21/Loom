@@ -253,7 +253,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                 _snackbarEvents.tryEmit("Model unloaded so new engine/backend takes effect on load.")
             }
             val safeBackend = when (engine) {
-                InferenceEngineType.LLAMA_CPP -> HardwareBackend.CPU
+                InferenceEngineType.LLAMA_CPP -> backend
                 InferenceEngineType.LITERT_LM -> HardwareBackend.GPU
             }
             repository.updateEngineAndBackend(model.id, engine, safeBackend)
@@ -669,16 +669,23 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun updateTuning(transform: (InferenceTuningConfig) -> InferenceTuningConfig) {
-        val prevKleidiai = tuningConfig.value.enableKleidiai
+        val prev = tuningConfig.value
         viewModelScope.launch {
             repository.updateTuningConfig(transform)
-            val next = transform(tuningConfig.value)
-            if (prevKleidiai != next.enableKleidiai &&
-                modelState.value.loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP
-            ) {
-                _snackbarEvents.tryEmit(
-                    "KleidiAI change will auto-reload the GGUF model on your next message."
-                )
+            val next = transform(prev)
+            val loadedModel = modelState.value.loadedModel
+            if (loadedModel?.preferredEngine == InferenceEngineType.LLAMA_CPP) {
+                if (prev.enableKleidiai != next.enableKleidiai) {
+                    _snackbarEvents.tryEmit(
+                        "KleidiAI change will auto-reload the GGUF model on your next message."
+                    )
+                } else if (prev.vulkanGpuLayers != next.vulkanGpuLayers &&
+                    loadedModel.preferredBackend == HardwareBackend.GPU
+                ) {
+                    _snackbarEvents.tryEmit(
+                        "Vulkan GPU layer count (${next.vulkanGpuLayers}) will apply on next load/message."
+                    )
+                }
             }
         }
     }

@@ -34,6 +34,7 @@ class TuningPreferencesStore(private val context: Context) {
         val LOREBOOK_CONTEXT = intPreferencesKey("lorebook_context_length")
         val CPU_THREADS = intPreferencesKey("cpu_threads")
         val ENABLE_KLEIDIAI = booleanPreferencesKey("enable_kleidiai_ndk")
+        val VULKAN_GPU_LAYERS = intPreferencesKey("vulkan_gpu_layers")
         val HALF_KV_CACHE = booleanPreferencesKey("half_kv_cache")
         val USE_FP16_ACTIVATIONS = booleanPreferencesKey("use_fp16_activations_v2")
         val BATCH_SIZE = intPreferencesKey("batch_size")
@@ -79,6 +80,7 @@ class TuningPreferencesStore(private val context: Context) {
             cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
             useMmap = true,
             enableKleidiai = prefs[Keys.ENABLE_KLEIDIAI] ?: defaultKleidiai(),
+            vulkanGpuLayers = (prefs[Keys.VULKAN_GPU_LAYERS] ?: 99).coerceIn(1, 999),
             halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
             useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: false,
             batchSize = (prefs[Keys.BATCH_SIZE] ?: 512).coerceIn(64, 4096),
@@ -122,6 +124,7 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.LOREBOOK_CONTEXT] = updated.lorebookContextLength
             prefs[Keys.CPU_THREADS] = updated.cpuThreads
             prefs[Keys.ENABLE_KLEIDIAI] = updated.enableKleidiai
+            prefs[Keys.VULKAN_GPU_LAYERS] = updated.vulkanGpuLayers.coerceIn(1, 999)
             prefs[Keys.HALF_KV_CACHE] = updated.halfKvCache
             prefs[Keys.USE_FP16_ACTIVATIONS] = updated.useFp16Activations
             prefs[Keys.BATCH_SIZE] = updated.batchSize.coerceIn(64, 4096)

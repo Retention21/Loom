@@ -31,6 +31,14 @@ enum class HardwareBackend {
             CPU -> "CPU"
             GPU -> "GPU (OpenCL)"
         }
+
+    fun displayNameForEngine(engine: InferenceEngineType): String = when (this) {
+        CPU -> "CPU"
+        GPU -> when (engine) {
+            InferenceEngineType.LLAMA_CPP -> "GPU (Vulkan)"
+            InferenceEngineType.LITERT_LM -> "GPU (OpenCL)"
+        }
+    }
 }
 
 enum class ModelRole {
@@ -73,6 +81,7 @@ data class BenchmarkRunConfig(
     val engineType: InferenceEngineType,
     val backend: HardwareBackend,
     val enableKleidiai: Boolean = true,
+    val vulkanGpuLayers: Int = 99,
     val contextLength: Int = 2048,
     val halfKvCache: Boolean = false,
     val cpuThreads: Int = 4,

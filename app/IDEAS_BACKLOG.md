@@ -8,11 +8,13 @@ Use this file to collect feature requests, performance ideas, and UX enhancement
 - [x] **Post-Stream Viewport Stickiness Over Keyboard**: Persist the finished assistant reply before clearing streaming state and keep the chat viewport anchored cleanly to the bottom through post-streaming settlement and IME keyboard resize frames so streamed text stays visible above the keyboard.
 - [x] **Remove App Line Spacing Customization**: Removed the app-wide line spacing control (`uiLineSpacingMultiplier`) from Tuning & Sampling, preferences, and theme typography scaling while preserving **App Font Size** (`12.0–18.0 sp`) and **Chat Font Size & Line Spacing**.
 - [x] **Exit Confirmation Dialog**: Added a back-button confirmation dialog (`Exit Loom?` with `Stay` and `Exit` actions) on the main chat screen after all sheets and drawers are closed.
+- [x] **Fix Streaming Stall Inside Formatted / Blockquote Boxes**: Capped inline markdown hold lookaheads (`22–28` chars) in `MarkdownStreamHoldBuffer`, lowered `WordBufferAccumulator` caps while splitting multi-word flushes into individual word pacing units, and raised `SweepRevealText` newly-mounted word threshold so long italic/bold blockquotes stream smoothly word-by-word without freezing or bursting.
+- [x] **Vulkan GPU Backend for llama.cpp (Alongside KleidiAI)**: Added `GGML_VULKAN` build support and glslc discovery in `app/native_kleidiai/CMakeLists.txt`, strict CPU-only isolation for `n_gpu_layers == 0` so KleidiAI CPU repacking stays unaffected, hybrid `-ngl` offloading (`8 / 16 / 24 / All`) via `nativeLoadModelVulkanEx`, automatic fallback to ARM KleidiAI CPU if Vulkan native symbols are missing or load fails, Android Vulkan hardware diagnostics in SoC info, and `GPU (Vulkan)` controls in Models & Benchmarking Suite. Recompiled native binaries (`arm64-v8a` with both ARM KleidiAI CPU and `ggml-vulkan` GPU via NDK r27c and LunarG `glslc` with `VK_KHR_shader_integer_dot_product` / cooperative matrix shaders, plus `x86_64` CPU for emulator parity) directly into `app/src/main/jniLibs/`.
 
 ---
 
 ## Backlog Items & New Ideas
-_All backlog items completed! Share new ideas anytime._
+*(No pending backlog items — add new ideas here anytime!)*
 
 ---
 
