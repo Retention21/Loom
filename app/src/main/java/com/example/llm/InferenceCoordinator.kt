@@ -74,6 +74,9 @@ data class ActiveModelState(
     val loadedBatchSize: Int? = null,
     val loadedUbatchSize: Int? = null,
     val loadedFlashAttention: FlashAttentionMode? = null,
+    val loadedSupportsAudio: Boolean = false,
+    val loadedNativeAudioGen: Boolean = false,
+    val loadedMmprojName: String? = null,
     val isLoading: Boolean = false,
     val loadingStatus: String? = null,
 )
@@ -210,6 +213,9 @@ class InferenceCoordinator(
                     loadedBatchSize = tuning.effectiveBatchSize(effectiveCtx),
                     loadedUbatchSize = tuning.effectiveUbatchSize(effectiveCtx),
                     loadedFlashAttention = tuning.flashAttentionMode,
+                    loadedSupportsAudio = latestModel.isAudioCapable || targetAdapter.supportsAudioInput,
+                    loadedNativeAudioGen = targetAdapter.supportsNativeAudioGen,
+                    loadedMmprojName = latestModel.mmprojDisplayName,
                     isLoading = false,
                 )
                 refreshRamTelemetry(engineLabelOverride = label)
@@ -281,18 +287,25 @@ class InferenceCoordinator(
                 state.loadedFlashAttention != tuning.flashAttentionMode ||
                 (current.preferredBackend == HardwareBackend.GPU && state.loadedVulkanGpuLayers != tuning.vulkanGpuLayers))
 
+        val latestRepoChat = repository.getActiveModelForRole(ModelRole.CHAT)
+        val audioOrMmprojMismatch = current != null && latestRepoChat != null &&
+            current.id == latestRepoChat.id &&
+            (current.supportsAudio != latestRepoChat.supportsAudio ||
+                current.mmprojLocalPath != latestRepoChat.mmprojLocalPath)
+
         if (current != null &&
             current.role == ModelRole.CHAT &&
             activeAdapter != null &&
             !kleidiaiMismatch &&
-            !ggufParamMismatch
+            !ggufParamMismatch &&
+            !audioOrMmprojMismatch
         ) {
             return EngineLoadResult.Success(
                 actualBackend = state.activeBackend ?: current.preferredBackend,
             )
         }
-        val activeChat = current?.takeIf { it.role == ModelRole.CHAT }
-            ?: repository.getActiveModelForRole(ModelRole.CHAT)
+        val activeChat = latestRepoChat
+            ?: current?.takeIf { it.role == ModelRole.CHAT }
             ?: return EngineLoadResult.Failure("No Chat Model selected. Tap Select Model to load one.")
         return loadModel(activeChat, tuning.chatContextLength, tuning)
     }
@@ -546,6 +559,9 @@ class InferenceCoordinator(
         }
     }
 
+    fun consumeLastGeneratedAudioPath(): String? =
+        activeAdapter?.consumeLastGeneratedAudioPath()
+
     fun streamChatReply(
         history: List<ChatTurn>,
         userPrompt: String,
@@ -553,6 +569,8 @@ class InferenceCoordinator(
         tuning: InferenceTuningConfig,
         conversationId: Long? = null,
         loreContext: String = "",
+        audioFilePath: String? = null,
+        outputAudioPath: String? = null,
     ): Flow<String> {
         val adapter = activeAdapter
             ?: throw IllegalStateException("No active inference engine loaded.")
@@ -568,6 +586,8 @@ class InferenceCoordinator(
             tuning = tuning,
             conversationId = conversationId,
             loreContext = loreContext,
+            audioFilePath = audioFilePath,
+            outputAudioPath = outputAudioPath,
         )
             .onEach { chunk ->
                 if (chunk.isNotEmpty()) {

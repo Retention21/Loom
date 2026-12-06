@@ -60,6 +60,9 @@ data class InferenceTuningConfig(
     val showTelemetryStrip: Boolean = true,
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val customThemeSeedHex: String = "",
+    // Voice & audio mode
+    val replyInAudioEnabled: Boolean = false,
+    val handsFreeSendNativeAudio: Boolean = true,
 ) {
     val isLinePacingUnthrottled: Boolean
         get() = lineDisplayDurationMs <= 0

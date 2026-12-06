@@ -71,9 +71,12 @@ class LlamaCppEngineAdapter(
     private var loadedContextLength: Int = 2048
     private var useKleidiaiRuntime: Boolean = false
     private var useVulkanRuntime: Boolean = false
+    private var loadedHasAudioMmproj: Boolean = false
+    private var loadedSupportsNativeAudioGen: Boolean = false
     private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
     private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
+    private val lastGeneratedAudioPath = AtomicReference<String?>(null)
 
     override val engineType: InferenceEngineType = InferenceEngineType.LLAMA_CPP
 
@@ -93,10 +96,19 @@ class LlamaCppEngineAdapter(
             else -> "NEON"
         }
 
+    override val supportsAudioInput: Boolean
+        get() = loadedHasAudioMmproj
+
+    override val supportsNativeAudioGen: Boolean
+        get() = loadedSupportsNativeAudioGen
+
     private var loadedModelDisplayName: String = ""
 
     override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
         lastTurnBenchmark.getAndSet(null)
+
+    override fun consumeLastGeneratedAudioPath(): String? =
+        lastGeneratedAudioPath.getAndSet(null)
 
     override suspend fun loadModel(
         model: ImportedModelEntity,
@@ -252,11 +264,35 @@ class LlamaCppEngineAdapter(
                     useVulkanRuntime = vulkanActive
                     useKleidiaiRuntime = true
                     loadedModelDisplayName = model.displayName
+                    loadedHasAudioMmproj = false
+                    loadedSupportsNativeAudioGen = false
+                    val mmprojPath = model.mmprojLocalPath
+                    if (!mmprojPath.isNullOrBlank() && File(mmprojPath).exists()) {
+                        val mmRc = LoomKleidiaiBridge.loadMmproj(mmprojPath)
+                        if (mmRc == 0) {
+                            loadedHasAudioMmproj = LoomKleidiaiBridge.hasAudioMmproj()
+                            loadedSupportsNativeAudioGen = LoomKleidiaiBridge.supportsAudioGen()
+                            TechnicalLogManager.info(
+                                category = TechnicalLogCategory.NATIVE,
+                                tag = "mmproj",
+                                message = "Attached audio mmproj: ${model.mmprojDisplayName ?: mmprojPath} (audioIn=$loadedHasAudioMmproj, nativeAudioGen=$loadedSupportsNativeAudioGen)",
+                            )
+                        } else {
+                            val mmErr = LoomKleidiaiBridge.lastNativeError().ifBlank { "rc=$mmRc" }
+                            gpuFallbackNotice = (gpuFallbackNotice?.let { "$it " } ?: "") +
+                                "Audio mmproj load failed ($mmErr)."
+                            TechnicalLogManager.warn(
+                                category = TechnicalLogCategory.NATIVE,
+                                tag = "mmproj",
+                                message = "Failed loading mmproj (${model.mmprojDisplayName}): $mmErr",
+                            )
+                        }
+                    }
                     val resolvedBackend = if (vulkanActive) HardwareBackend.GPU else HardwareBackend.CPU
                     onModelInitialized(model.id, contextLength, attachLegacySession = false, backend = resolvedBackend)
 
                     val kernelNotice = when {
-                        vulkanActive -> null
+                        vulkanActive -> gpuFallbackNotice
                         LoomKleidiaiBridge.hasKleidiaiKernels() -> gpuFallbackNotice
                         else -> gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
                     }
@@ -269,7 +305,7 @@ class LlamaCppEngineAdapter(
                         category = TechnicalLogCategory.NATIVE,
                         tag = if (vulkanActive) "Vulkan" else "KleidiAI",
                         message = "Model loaded via $gpuInfo (batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label})",
-                        details = "Path: $resolvedPath\nKernels: ${LoomKleidiaiBridge.hasKleidiaiKernels()}\nVulkanActive: $vulkanActive\nNotice: $kernelNotice",
+                        details = "Path: $resolvedPath\nKernels: ${LoomKleidiaiBridge.hasKleidiaiKernels()}\nVulkanActive: $vulkanActive\nMmprojAudio: $loadedHasAudioMmproj\nNotice: $kernelNotice",
                     )
                     return@withContext EngineLoadResult.Success(
                         actualBackend = resolvedBackend,
@@ -491,6 +527,8 @@ class LlamaCppEngineAdapter(
         tuning: InferenceTuningConfig,
         conversationId: Long?,
         loreContext: String,
+        audioFilePath: String?,
+        outputAudioPath: String?,
     ): Flow<String> = channelFlow {
         if (!isModelLoaded.get()) {
             throw IllegalStateException("llama.cpp model not loaded.")
@@ -500,11 +538,23 @@ class LlamaCppEngineAdapter(
         val errorRef = AtomicReference<String?>(null)
         isGenerating.set(true)
         lastTurnBenchmark.set(null)
+        lastGeneratedAudioPath.set(null)
 
-        val effectiveUserPrompt = if (loreContext.isNotBlank()) {
-            "[Active Lore Context]\n$loreContext\n\n$userPrompt"
+        val hasAudioInputTurn = !audioFilePath.isNullOrBlank() && File(audioFilePath).exists()
+        val hasNativeOutAudio = !outputAudioPath.isNullOrBlank() && loadedSupportsNativeAudioGen
+        val marker = if (hasAudioInputTurn) LoomKleidiaiBridge.defaultMediaMarker() else ""
+
+        val promptWithMedia = if (hasAudioInputTurn) {
+            val cleanedPrompt = userPrompt.ifBlank { "Listen carefully to the voice message and respond helpfully." }
+            if (cleanedPrompt.contains(marker)) cleanedPrompt else "$marker\n$cleanedPrompt"
         } else {
             userPrompt
+        }
+
+        val effectiveUserPrompt = if (loreContext.isNotBlank()) {
+            "[Active Lore Context]\n$loreContext\n\n$promptWithMedia"
+        } else {
+            promptWithMedia
         }
 
         val effectiveSystemInstruction = buildEffectiveSystemInstruction(
@@ -528,6 +578,8 @@ class LlamaCppEngineAdapter(
                 var usedIncrementalContinuation = false
 
                 val canReuseSession = tuning.enablePrefixCaching &&
+                    !hasAudioInputTurn &&
+                    !hasNativeOutAudio &&
                     (useKleidiaiRuntime || activeSession != null) &&
                     prev != null &&
                     conversationId != null &&
@@ -585,7 +637,7 @@ class LlamaCppEngineAdapter(
                     TechnicalLogManager.info(
                         category = TechnicalLogCategory.INFERENCE,
                         tag = "llama.cpp",
-                        message = "Starting fresh generation (thinking=${tuning.enableThinkingMode}, historyTurns=${freshHistory.size})",
+                        message = "Starting fresh generation (thinking=${tuning.enableThinkingMode}, historyTurns=${freshHistory.size}, audioIn=$hasAudioInputTurn, audioGen=$hasNativeOutAudio)",
                         details = "Prompt Length: ${freshPrompt.length} chars, Runtime: ${if (useKleidiaiRuntime) "KleidiAI" else "NEON"}",
                     )
                     candidateFullTranscript = freshPrompt
@@ -636,18 +688,39 @@ class LlamaCppEngineAdapter(
                         }
                     }
 
-
-                    LoomKleidiaiBridge.nativeGenerateStream(
-                        prompt = sentPrompt,
-                        resetKv = !usedIncrementalContinuation,
-                        temperature = tuning.temperature,
-                        topK = tuning.topK.coerceAtLeast(1),
-                        topP = tuning.topP.coerceIn(0.05f, 1.0f),
-                        repeatPenalty = tuning.repetitionPenalty.coerceIn(1.0f, 2.0f),
-                        maxTokens = tuning.maxGenerateTokens.coerceAtLeast(32),
-                        nThreads = tuning.cpuThreads.coerceIn(1, 12),
-                        callback = kleidiaiCallback,
-                    )
+                    if (hasAudioInputTurn || hasNativeOutAudio) {
+                        LoomKleidiaiBridge.nativeGenerateMultimodalStream(
+                            prompt = sentPrompt,
+                            audioPath = if (hasAudioInputTurn) audioFilePath else null,
+                            outAudioPath = if (hasNativeOutAudio) outputAudioPath else null,
+                            resetKv = !usedIncrementalContinuation,
+                            temperature = tuning.temperature,
+                            topK = tuning.topK.coerceAtLeast(1),
+                            topP = tuning.topP.coerceIn(0.05f, 1.0f),
+                            repeatPenalty = tuning.repetitionPenalty.coerceIn(1.0f, 2.0f),
+                            maxTokens = tuning.maxGenerateTokens.coerceAtLeast(32),
+                            nThreads = tuning.cpuThreads.coerceIn(1, 12),
+                            callback = kleidiaiCallback,
+                        )
+                        if (hasNativeOutAudio && !outputAudioPath.isNullOrBlank()) {
+                            val generatedWav = File(outputAudioPath)
+                            if (generatedWav.exists() && generatedWav.length() > 44L) {
+                                lastGeneratedAudioPath.set(generatedWav.absolutePath)
+                            }
+                        }
+                    } else {
+                        LoomKleidiaiBridge.nativeGenerateStream(
+                            prompt = sentPrompt,
+                            resetKv = !usedIncrementalContinuation,
+                            temperature = tuning.temperature,
+                            topK = tuning.topK.coerceAtLeast(1),
+                            topP = tuning.topP.coerceIn(0.05f, 1.0f),
+                            repeatPenalty = tuning.repetitionPenalty.coerceIn(1.0f, 2.0f),
+                            maxTokens = tuning.maxGenerateTokens.coerceAtLeast(32),
+                            nThreads = tuning.cpuThreads.coerceIn(1, 12),
+                            callback = kleidiaiCallback,
+                        )
+                    }
                 } else {
                     applyLegacyBridgeParams(
                         contextLength = loadedContextLength,
@@ -1012,8 +1085,9 @@ class LlamaCppEngineAdapter(
             }
         }
         useVulkanRuntime = false
-        useVulkanRuntime = false
         useKleidiaiRuntime = false
+        loadedHasAudioMmproj = false
+        loadedSupportsNativeAudioGen = false
         runCatching { activePfd?.close() }
         activePfd = null
         isModelLoaded.set(false)

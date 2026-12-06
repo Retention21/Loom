@@ -11,6 +11,7 @@ import com.example.data.model.ModelFormat
 import com.google.ai.edge.litertlm.ActivationDataType
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.BenchmarkInfo
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -96,8 +97,10 @@ class LiteRtLmEngineAdapter(
     private var currentModelPath: String? = null
     private var currentContextLength: Int = 2048
     private var currentBenchmarkFlagsEnabled: Boolean = false
+    private var currentSupportsAudioInput: Boolean = false
     private val isGenerating = AtomicBoolean(false)
     private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
+    private val lastGeneratedAudioPath = AtomicReference<String?>(null)
 
     @Volatile
     var nextLoadIsBenchmark: Boolean = false
@@ -115,8 +118,14 @@ class LiteRtLmEngineAdapter(
     override val runtimeDetail: String
         get() = "OpenCL"
 
+    override val supportsAudioInput: Boolean
+        get() = currentSupportsAudioInput
+
     override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
         lastTurnBenchmark.getAndSet(null)
+
+    override fun consumeLastGeneratedAudioPath(): String? =
+        lastGeneratedAudioPath.getAndSet(null)
 
     @OptIn(ExperimentalApi::class)
     override suspend fun loadModel(
@@ -162,6 +171,7 @@ class LiteRtLmEngineAdapter(
             halfKvCache = tuning.halfKvCache,
             useFp16Activations = tuning.useFp16Activations,
             enableBenchmark = isBenchmarkLoad,
+            enableAudioBackend = model.supportsAudio,
         )
 
         if (attempt.isSuccess) {
@@ -170,6 +180,7 @@ class LiteRtLmEngineAdapter(
             loadedModelId = model.id
             activeBackend = HardwareBackend.GPU
             currentBenchmarkFlagsEnabled = isBenchmarkLoad
+            currentSupportsAudioInput = attempt.getOrDefault(false)
             val cpuNotice = if (model.preferredBackend == HardwareBackend.CPU) {
                 "LiteRT-LM is GPU-only; running on GPU (OpenCL)."
             } else {
@@ -205,16 +216,32 @@ class LiteRtLmEngineAdapter(
         halfKvCache: Boolean,
         useFp16Activations: Boolean,
         enableBenchmark: Boolean,
-    ): Result<Unit> {
+        enableAudioBackend: Boolean,
+    ): Result<Boolean> {
         val primary = tryInitGpuEngine(
             modelPath = modelPath,
             contextLength = contextLength,
             halfKvCache = halfKvCache,
             activationDataType = if (useFp16Activations) ActivationDataType.FLOAT16 else null,
             enableBenchmark = enableBenchmark,
+            enableAudioBackend = enableAudioBackend,
         )
-        if (primary.isSuccess || !useFp16Activations) {
-            return primary
+        if (primary.isSuccess) return Result.success(enableAudioBackend)
+
+        if (enableAudioBackend) {
+            val withoutAudio = tryInitGpuEngine(
+                modelPath = modelPath,
+                contextLength = contextLength,
+                halfKvCache = halfKvCache,
+                activationDataType = if (useFp16Activations) ActivationDataType.FLOAT16 else null,
+                enableBenchmark = enableBenchmark,
+                enableAudioBackend = false,
+            )
+            if (withoutAudio.isSuccess) return Result.success(false)
+        }
+
+        if (!useFp16Activations) {
+            return primary.map { false }
         }
         val errMsg = primary.exceptionOrNull()?.message.orEmpty()
         val isDelegateFailure = errMsg.contains("CreateSharedMemoryManager", ignoreCase = true) ||
@@ -222,7 +249,7 @@ class LiteRtLmEngineAdapter(
             errMsg.contains("OpenGL", ignoreCase = true) ||
             errMsg.contains("OpenCL", ignoreCase = true)
         if (isDelegateFailure) {
-            return primary
+            return primary.map { false }
         }
         return tryInitGpuEngine(
             modelPath = modelPath,
@@ -230,7 +257,8 @@ class LiteRtLmEngineAdapter(
             halfKvCache = halfKvCache,
             activationDataType = null,
             enableBenchmark = enableBenchmark,
-        )
+            enableAudioBackend = enableAudioBackend,
+        ).map { enableAudioBackend }
     }
 
     @OptIn(ExperimentalApi::class)
@@ -240,6 +268,7 @@ class LiteRtLmEngineAdapter(
         halfKvCache: Boolean,
         activationDataType: ActivationDataType?,
         enableBenchmark: Boolean,
+        enableAudioBackend: Boolean,
     ): Result<Unit> = runCatching {
         ensureNativeLibraryLoaded()
         val resolvedCacheDir = runCatching {
@@ -248,6 +277,7 @@ class LiteRtLmEngineAdapter(
         val config = EngineConfig(
             modelPath = modelPath,
             backend = Backend.GPU(),
+            audioBackend = if (enableAudioBackend) Backend.CPU() else null,
             maxNumTokens = contextLength,
             cacheDir = resolvedCacheDir,
             activationDataType = activationDataType,
@@ -272,10 +302,13 @@ class LiteRtLmEngineAdapter(
         tuning: InferenceTuningConfig,
         conversationId: Long?,
         loreContext: String,
+        audioFilePath: String?,
+        outputAudioPath: String?,
     ): Flow<String> = flow {
         val activeEngine = engine ?: throw IllegalStateException("LiteRT-LM engine not loaded.")
         isGenerating.set(true)
         lastTurnBenchmark.set(null)
+        lastGeneratedAudioPath.set(null)
         var succeeded = false
         try {
             val effectiveSystemInstruction = if (tuning.enableThinkingMode) {
@@ -351,11 +384,50 @@ class LiteRtLmEngineAdapter(
             }
 
             var emittedAny = false
-            localConversation.sendMessageAsync(effectiveUserPrompt).collect { msgChunk ->
+            val collectedAudioChunks = ArrayList<ByteArray>()
+            val responseFlow = if (!audioFilePath.isNullOrBlank() && File(audioFilePath).exists()) {
+                val items = buildList<Content> {
+                    add(Content.AudioFile(audioFilePath))
+                    if (effectiveUserPrompt.isNotBlank()) {
+                        add(Content.Text(effectiveUserPrompt))
+                    }
+                }
+                localConversation.sendMessageAsync(Contents.of(items))
+            } else {
+                localConversation.sendMessageAsync(effectiveUserPrompt)
+            }
+
+            responseFlow.collect { msgChunk ->
+                msgChunk.contents.contents.forEach { contentItem ->
+                    if (contentItem is Content.AudioBytes) {
+                        collectedAudioChunks.add(contentItem.bytes)
+                    }
+                }
                 val chunkText = msgChunk.toString()
                 if (chunkText.isNotEmpty()) {
                     emittedAny = true
                     emit(chunkText)
+                }
+            }
+            if (collectedAudioChunks.isNotEmpty() && !outputAudioPath.isNullOrBlank()) {
+                val totalLen = collectedAudioChunks.sumOf { it.size }
+                if (totalLen > 44) {
+                    val outFile = File(outputAudioPath)
+                    outFile.parentFile?.mkdirs()
+                    val first = collectedAudioChunks.first()
+                    val hasRiff = first.size >= 4 && first[0] == 'R'.code.toByte() && first[1] == 'I'.code.toByte()
+                    outFile.outputStream().use { os ->
+                        if (!hasRiff) {
+                            os.write(
+                                com.example.audio.WavFormatHelper.buildWavHeaderBytes(
+                                    totalAudioBytes = totalLen.toLong(),
+                                    sampleRate = 24_000,
+                                )
+                            )
+                        }
+                        collectedAudioChunks.forEach { bytes -> os.write(bytes) }
+                    }
+                    lastGeneratedAudioPath.set(outFile.absolutePath)
                 }
             }
             succeeded = emittedAny
@@ -482,6 +554,7 @@ class LiteRtLmEngineAdapter(
         engine = null
         ExperimentalFlags.enableBenchmark = false
         currentBenchmarkFlagsEnabled = false
+        currentSupportsAudioInput = false
         currentModelPath = null
         loadedModelId = null
         if (prevModelId != null) {

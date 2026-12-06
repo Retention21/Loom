@@ -244,6 +244,34 @@ object LoomKleidiaiBridge {
     fun supportsThinkingTemplate(): Boolean =
         ensureLoaded() && runCatching { nativeSupportsThinkingTemplate() }.getOrDefault(false)
 
+    fun loadMmproj(mmprojPath: String): Int {
+        if (!ensureLoaded()) return -1
+        return runCatching { nativeLoadMmproj(mmprojPath) }.getOrElse { err ->
+            recordError("nativeLoadMmproj failed: ${err.message}")
+            -1
+        }
+    }
+
+    fun unloadMmproj() {
+        if (!loaded) return
+        runCatching { nativeUnloadMmproj() }
+    }
+
+    fun hasAudioMmproj(): Boolean {
+        if (!loaded) return false
+        return runCatching { nativeHasAudioMmproj() }.getOrDefault(false)
+    }
+
+    fun supportsAudioGen(): Boolean {
+        if (!loaded) return false
+        return runCatching { nativeSupportsAudioGen() }.getOrDefault(false)
+    }
+
+    fun defaultMediaMarker(): String {
+        if (!ensureLoaded()) return "<__media__>"
+        return runCatching { nativeGetDefaultMediaMarker() }.getOrDefault("<__media__>")
+    }
+
     fun systemInfoSummary(): String =
         if (ensureLoaded()) runCatching { nativeGetSystemInfo() }.getOrDefault("") else ""
 
@@ -299,6 +327,16 @@ object LoomKleidiaiBridge {
         nGpuLayers: Int,
     ): Int
 
+    external fun nativeLoadMmproj(path: String): Int
+
+    external fun nativeUnloadMmproj()
+
+    external fun nativeHasAudioMmproj(): Boolean
+
+    external fun nativeSupportsAudioGen(): Boolean
+
+    external fun nativeGetDefaultMediaMarker(): String
+
     external fun nativeGetCurrentKvPos(): Int
 
     external fun nativeRewindKvToPrefix(prefixPos: Int): Boolean
@@ -329,6 +367,20 @@ object LoomKleidiaiBridge {
 
     external fun nativeGenerateStream(
         prompt: String,
+        resetKv: Boolean,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        repeatPenalty: Float,
+        maxTokens: Int,
+        nThreads: Int,
+        callback: StreamCallback,
+    )
+
+    external fun nativeGenerateMultimodalStream(
+        prompt: String,
+        audioPath: String?,
+        outAudioPath: String?,
         resetKv: Boolean,
         temperature: Float,
         topK: Int,

@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Loom</string>
+    <string name="hands_free_voice_mode">Voice Mode</string>
+    <string name="reply_in_audio">Reply: Audio</string>
+    <string name="reply_in_text">Reply: Text</string>
+    <string name="load_mmproj">Load mmproj</string>
 </resources>

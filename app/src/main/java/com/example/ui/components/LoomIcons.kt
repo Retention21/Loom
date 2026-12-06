@@ -323,4 +323,119 @@ object LoomIcons {
             moveTo(12f, 12f); verticalLineToRelative(9f)
         }
     }
+
+    val Mic: ImageVector by lazy {
+        icon("Mic") {
+            moveTo(12f, 14f)
+            curveToRelative(1.66f, 0f, 3f, -1.34f, 3f, -3f)
+            verticalLineTo(5f)
+            curveToRelative(0f, -1.66f, -1.34f, -3f, -3f, -3f)
+            reflectiveCurveToRelative(-3f, 1.34f, -3f, 3f)
+            verticalLineToRelative(6f)
+            curveToRelative(0f, 1.66f, 1.34f, 3f, 3f, 3f)
+            close()
+            moveTo(17f, 11f)
+            curveToRelative(0f, 2.76f, -2.24f, 5f, -5f, 5f)
+            reflectiveCurveToRelative(-5f, -2.24f, -5f, -5f)
+            horizontalLineTo(5f)
+            curveToRelative(0f, 3.53f, 2.61f, 6.43f, 6f, 6.92f)
+            verticalLineTo(21f)
+            horizontalLineToRelative(2f)
+            verticalLineToRelative(-3.08f)
+            curveToRelative(3.39f, -0.49f, 6f, -3.39f, 6f, -6.92f)
+            horizontalLineToRelative(-2f)
+            close()
+        }
+    }
+
+    val MicOff: ImageVector by lazy {
+        strokedIcon("MicOff", 1.9f) {
+            moveTo(9f, 9f); verticalLineTo(5f)
+            curveToRelative(0f, -1.66f, 1.34f, -3f, 3f, -3f)
+            reflectiveCurveToRelative(3f, 1.34f, 3f, 3f)
+            verticalLineToRelative(5f)
+            moveTo(12f, 16f)
+            curveToRelative(-2.76f, 0f, -5f, -2.24f, -5f, -5f)
+            moveTo(17f, 11f)
+            curveToRelative(0f, 0.96f, -0.27f, 1.86f, -0.74f, 2.62f)
+            moveTo(12f, 16f); verticalLineTo(20f)
+            moveTo(8f, 20f); horizontalLineToRelative(8f)
+            moveTo(3f, 3f); lineTo(21f, 21f)
+        }
+    }
+
+    val Pause: ImageVector by lazy {
+        icon("Pause") {
+            moveTo(6f, 19f); horizontalLineToRelative(4f); verticalLineTo(5f); horizontalLineTo(6f); verticalLineToRelative(14f); close()
+            moveTo(14f, 5f); verticalLineToRelative(14f); horizontalLineToRelative(4f); verticalLineTo(5f); horizontalLineToRelative(-4f); close()
+        }
+    }
+
+    val VolumeUp: ImageVector by lazy {
+        icon("VolumeUp") {
+            moveTo(3f, 9f); verticalLineToRelative(6f); horizontalLineToRelative(4f); lineToRelative(5f, 5f)
+            verticalLineTo(4f); lineTo(7f, 9f); horizontalLineTo(3f); close()
+            moveTo(16.5f, 12f)
+            curveToRelative(0f, -1.77f, -1.02f, -3.29f, -2.5f, -4.03f)
+            verticalLineToRelative(8.05f)
+            curveToRelative(1.48f, -0.73f, 2.5f, -2.25f, 2.5f, -4.02f)
+            close()
+            moveTo(14f, 3.23f); verticalLineToRelative(2.06f)
+            curveToRelative(2.89f, 0.86f, 5f, 3.54f, 5f, 6.71f)
+            reflectiveCurveToRelative(-2.11f, 5.85f, -5f, 6.71f)
+            verticalLineToRelative(2.06f)
+            curveToRelative(4.01f, -0.91f, 7f, -4.49f, 7f, -8.77f)
+            reflectiveCurveToRelative(-2.99f, -7.86f, -7f, -8.77f)
+            close()
+        }
+    }
+
+    val VolumeOff: ImageVector by lazy {
+        strokedIcon("VolumeOff", 1.9f) {
+            moveTo(11f, 5f); lineTo(6f, 9f); horizontalLineTo(2f); verticalLineToRelative(6f); horizontalLineToRelative(4f); lineToRelative(5f, 4f); close()
+            moveTo(22f, 9f); lineTo(16f, 15f)
+            moveTo(16f, 9f); lineTo(22f, 15f)
+        }
+    }
+
+    val GraphicEq: ImageVector by lazy {
+        icon("GraphicEq") {
+            moveTo(7f, 18f); horizontalLineToRelative(2f); verticalLineTo(6f); horizontalLineTo(7f); verticalLineToRelative(12f); close()
+            moveTo(11f, 22f); horizontalLineToRelative(2f); verticalLineTo(2f); horizontalLineToRelative(-2f); verticalLineToRelative(20f); close()
+            moveTo(3f, 14f); horizontalLineToRelative(2f); verticalLineToRelative(-4f); horizontalLineTo(3f); verticalLineToRelative(4f); close()
+            moveTo(15f, 18f); horizontalLineToRelative(2f); verticalLineTo(6f); horizontalLineToRelative(-2f); verticalLineToRelative(12f); close()
+            moveTo(19f, 10f); verticalLineToRelative(4f); horizontalLineToRelative(2f); verticalLineToRelative(-4f); horizontalLineToRelative(-2f); close()
+        }
+    }
+
+    val RecordVoiceOver: ImageVector by lazy {
+        icon("RecordVoiceOver") {
+            moveTo(9f, 9f); curveToRelative(1.66f, 0f, 3f, -1.34f, 3f, -3f)
+            reflectiveCurveToRelative(-1.34f, -3f, -3f, -3f); reflectiveCurveToRelative(-3f, 1.34f, -3f, 3f)
+            reflectiveCurveToRelative(1.34f, 3f, 3f, 3f); close()
+            moveTo(9f, 15f); curveToRelative(-2.67f, 0f, -8f, 1.34f, -8f, 4f); verticalLineToRelative(2f)
+            horizontalLineToRelative(16f); verticalLineToRelative(-2f); curveToRelative(0f, -2.66f, -5.33f, -4f, -8f, -4f); close()
+            moveTo(16.76f, 5.36f); lineToRelative(-1.68f, 1.69f)
+            curveToRelative(0.84f, 1.18f, 0.84f, 2.71f, 0f, 3.89f); lineToRelative(1.68f, 1.69f)
+            curveToRelative(2.02f, -2.02f, 2.02f, -5.07f, 0f, -7.27f); close()
+            moveTo(20.07f, 2f); lineToRelative(-1.63f, 1.63f)
+            curveToRelative(2.77f, 3.02f, 2.77f, 7.56f, 0f, 10.74f); lineTo(20.07f, 16f)
+            curveToRelative(3.9f, -3.89f, 3.91f, -9.95f, 0f, -14f); close()
+        }
+    }
+
+    val AttachFile: ImageVector by lazy {
+        strokedIcon("AttachFile", 1.9f) {
+            moveTo(21.44f, 11.05f); lineToRelative(-9.19f, 9.19f)
+            curveToRelative(-2.34f, 2.34f, -6.14f, 2.34f, -8.49f, 0f)
+            curveToRelative(-2.34f, -2.34f, -2.34f, -6.14f, 0f, -8.49f)
+            lineToRelative(9.19f, -9.19f)
+            curveToRelative(1.56f, -1.56f, 4.09f, -1.56f, 5.66f, 0f)
+            curveToRelative(1.56f, 1.56f, 1.56f, 4.09f, 0f, 5.66f)
+            lineToRelative(-9.2f, 9.19f)
+            curveToRelative(-0.78f, 0.78f, -2.05f, 0.78f, -2.83f, 0f)
+            curveToRelative(-0.78f, -0.78f, -0.78f, -2.05f, 0f, -2.83f)
+            lineToRelative(8.49f, -8.48f)
+        }
+    }
 }

@@ -16,6 +16,8 @@
 #include "common.h"
 #include "ggml-backend.h"
 #include "llama.h"
+#include "mtmd.h"
+#include "mtmd-helper.h"
 #include "sampling.h"
 
 #define LOG_TAG "LoomKleidiai"
@@ -49,10 +51,15 @@ int g_speculative_draft_tokens = 4;
 int g_n_ctx = 2048;
 int g_n_batch = DEFAULT_BATCH_SIZE;
 int g_n_ubatch = DEFAULT_BATCH_SIZE;
+int g_n_threads = 4;
 int g_flash_attn_mode = 0;
 int g_n_gpu_layers = 0;
 bool g_vulkan_active = false;
 llama_pos g_cur_pos = 0;
+mtmd_context * g_mtmd = nullptr;
+bool g_mtmd_supports_audio = false;
+bool g_mtmd_supports_gen_audio = false;
+int g_mtmd_audio_sample_rate = 16000;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<bool> g_backend_initialized{false};
 
@@ -165,7 +172,18 @@ void release_draft_locked() {
     g_draft_cur_pos = 0;
 }
 
+void release_mmproj_locked() {
+    if (g_mtmd) {
+        mtmd_free(g_mtmd);
+        g_mtmd = nullptr;
+    }
+    g_mtmd_supports_audio = false;
+    g_mtmd_supports_gen_audio = false;
+    g_mtmd_audio_sample_rate = 16000;
+}
+
 void release_locked() {
+    release_mmproj_locked();
     release_draft_locked();
     if (g_sampler) {
         common_sampler_free(g_sampler);
@@ -184,6 +202,42 @@ void release_locked() {
     g_cur_pos = 0;
     g_n_gpu_layers = 0;
     g_vulkan_active = false;
+}
+
+bool write_pcm_f32_to_wav16(const std::string & path, const std::vector<float> & pcm, int sample_rate) {
+    if (path.empty() || pcm.empty() || sample_rate <= 0) return false;
+    FILE * f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const uint32_t data_bytes = static_cast<uint32_t>(pcm.size() * sizeof(int16_t));
+    const uint32_t riff_size = 36u + data_bytes;
+    const uint16_t audio_fmt = 1u;
+    const uint16_t num_channels = 1u;
+    const uint32_t sr = static_cast<uint32_t>(sample_rate);
+    const uint32_t byte_rate = sr * num_channels * 2u;
+    const uint16_t block_align = num_channels * 2u;
+    const uint16_t bits_per_sample = 16u;
+    std::fwrite("RIFF", 1, 4, f);
+    std::fwrite(&riff_size, 4, 1, f);
+    std::fwrite("WAVE", 1, 4, f);
+    std::fwrite("fmt ", 1, 4, f);
+    const uint32_t fmt_size = 16u;
+    std::fwrite(&fmt_size, 4, 1, f);
+    std::fwrite(&audio_fmt, 2, 1, f);
+    std::fwrite(&num_channels, 2, 1, f);
+    std::fwrite(&sr, 4, 1, f);
+    std::fwrite(&byte_rate, 4, 1, f);
+    std::fwrite(&block_align, 2, 1, f);
+    std::fwrite(&bits_per_sample, 2, 1, f);
+    std::fwrite("data", 1, 4, f);
+    std::fwrite(&data_bytes, 4, 1, f);
+    std::vector<int16_t> pcm16(pcm.size());
+    for (size_t i = 0; i < pcm.size(); ++i) {
+        const float clamped = std::max(-1.0f, std::min(1.0f, pcm[i]));
+        pcm16[i] = static_cast<int16_t>(clamped * 32767.0f);
+    }
+    std::fwrite(pcm16.data(), sizeof(int16_t), pcm16.size(), f);
+    std::fclose(f);
+    return true;
 }
 
 void shift_context_sliding() {
@@ -337,6 +391,7 @@ int load_model_internal(
     g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
     g_n_batch = safe_batch;
     g_n_ubatch = safe_ubatch;
+    g_n_threads = safe_threads;
     g_flash_attn_mode = flash_attn_mode;
     g_n_gpu_layers = safe_gpu_layers;
     g_vulkan_active = (safe_gpu_layers > 0 && vulkan_ready);
@@ -761,6 +816,83 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeFormatChatPrompt(
     }
 }
 
+JNIEXPORT jint JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeLoadMmproj(
+    JNIEnv * env,
+    jobject,
+    jstring j_path
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    try {
+        release_mmproj_locked();
+        if (!g_model || !g_context) {
+            set_last_error("Load base GGUF model before loading mmproj.");
+            return 1;
+        }
+        const char * path = j_path ? env->GetStringUTFChars(j_path, nullptr) : nullptr;
+        if (!path || path[0] == '\0') {
+            if (path) env->ReleaseStringUTFChars(j_path, path);
+            set_last_error("Invalid empty mmproj path.");
+            return 2;
+        }
+        std::string mmproj_path(path);
+        env->ReleaseStringUTFChars(j_path, path);
+
+        mtmd_context_params mparams = mtmd_context_params_default();
+        mparams.use_gpu = g_vulkan_active;
+        mparams.n_threads = std::max(1, std::min(8, g_n_threads));
+        mparams.print_timings = false;
+        g_mtmd = mtmd_init_from_file(mmproj_path.c_str(), g_model, mparams);
+        if (!g_mtmd) {
+            set_last_error("mtmd_init_from_file failed for " + mmproj_path);
+            LOGE("mtmd_init_from_file failed for %s", mmproj_path.c_str());
+            return 3;
+        }
+
+        g_mtmd_supports_audio = mtmd_support_audio(g_mtmd);
+        g_mtmd_supports_gen_audio = (mtmd_gen_audio_get_info(g_mtmd).type != MTMD_GEN_AUDIO_TYPE_NONE);
+        g_mtmd_audio_sample_rate = mtmd_get_audio_sample_rate(g_mtmd);
+        LOGI("Loaded mmproj cleanly: audio_in=%d audio_gen=%d sample_rate=%d gpu=%d",
+             g_mtmd_supports_audio ? 1 : 0,
+             g_mtmd_supports_gen_audio ? 1 : 0,
+             g_mtmd_audio_sample_rate,
+             mparams.use_gpu ? 1 : 0);
+        return 0;
+    } catch (const std::exception & e) {
+        release_mmproj_locked();
+        set_last_error(e.what());
+        return -2;
+    } catch (...) {
+        release_mmproj_locked();
+        set_last_error("Unknown exception during nativeLoadMmproj");
+        return -2;
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeUnloadMmproj(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    release_mmproj_locked();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeHasAudioMmproj(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return (g_mtmd != nullptr && g_mtmd_supports_audio) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeSupportsAudioGen(JNIEnv *, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    return (g_mtmd != nullptr && g_mtmd_supports_gen_audio) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGetDefaultMediaMarker(JNIEnv * env, jobject) {
+    const char * marker = mtmd_default_marker();
+    return env->NewStringUTF(marker ? marker : "<__media__>");
+}
+
 JNIEXPORT void JNICALL
 Java_com_example_llm_LoomKleidiaiBridge_nativeResetKv(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -1094,6 +1226,401 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
     } catch (...) {
         set_last_error("Unknown native generation exception");
         emit_error("Unknown native generation exception.");
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
+    JNIEnv * env,
+    jobject,
+    jstring j_prompt,
+    jstring j_audio_path,
+    jstring j_out_audio_path,
+    jboolean reset_kv,
+    jfloat temperature,
+    jint top_k,
+    jfloat top_p,
+    jfloat repeat_penalty,
+    jint max_tokens,
+    jint n_threads,
+    jobject j_callback
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_context || !g_model || !j_callback) {
+        return;
+    }
+
+    jclass cb_cls = env->GetObjectClass(j_callback);
+    jmethodID on_delta = env->GetMethodID(cb_cls, "onDelta", "(Ljava/lang/String;)V");
+    jmethodID on_benchmark = env->GetMethodID(cb_cls, "onBenchmark", "(JIDID)V");
+    jmethodID on_complete = env->GetMethodID(cb_cls, "onComplete", "()V");
+    jmethodID on_error = env->GetMethodID(cb_cls, "onError", "(Ljava/lang/String;)V");
+
+    auto emit_error = [&](const char * msg) {
+        if (on_error) {
+            jstring jmsg = env->NewStringUTF(msg ? msg : "Native multimodal generation error");
+            env->CallVoidMethod(j_callback, on_error, jmsg);
+            env->DeleteLocalRef(jmsg);
+        }
+    };
+
+    try {
+        const char * prompt_cstr = j_prompt ? env->GetStringUTFChars(j_prompt, nullptr) : nullptr;
+        std::string prompt(prompt_cstr ? prompt_cstr : "");
+        if (prompt_cstr) env->ReleaseStringUTFChars(j_prompt, prompt_cstr);
+
+        const char * audio_cstr = j_audio_path ? env->GetStringUTFChars(j_audio_path, nullptr) : nullptr;
+        std::string audio_path(audio_cstr ? audio_cstr : "");
+        if (audio_cstr) env->ReleaseStringUTFChars(j_audio_path, audio_cstr);
+
+        const char * out_audio_cstr = j_out_audio_path ? env->GetStringUTFChars(j_out_audio_path, nullptr) : nullptr;
+        std::string out_audio_path(out_audio_cstr ? out_audio_cstr : "");
+        if (out_audio_cstr) env->ReleaseStringUTFChars(j_out_audio_path, out_audio_cstr);
+
+        g_cancel_requested.store(false, std::memory_order_release);
+        const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+        llama_set_n_threads(g_context, safe_threads, safe_threads);
+
+        if (reset_kv == JNI_TRUE) {
+            llama_memory_clear(llama_get_memory(g_context), false);
+            g_cur_pos = 0;
+            if (g_draft_context) {
+                llama_memory_clear(llama_get_memory(g_draft_context), false);
+                g_draft_cur_pos = 0;
+            }
+        }
+
+        if (!audio_path.empty() && (!g_mtmd || !g_mtmd_supports_audio)) {
+            emit_error("No audio-capable mmproj loaded for this GGUF model.");
+            return;
+        }
+
+        const bool wants_native_gen_audio = (!out_audio_path.empty() && g_mtmd != nullptr && g_mtmd_supports_gen_audio);
+        mtmd_helper::gen_audio gen;
+        bool gen_audio_active = false;
+        if (wants_native_gen_audio) {
+            gen.init(g_context, g_mtmd);
+            gen_audio_active = gen.valid();
+        }
+
+        const auto t_start = std::chrono::steady_clock::now();
+        int prompt_token_count = 0;
+        std::string gen_tail;
+
+        if (!audio_path.empty()) {
+            const char * marker_cstr = mtmd_default_marker();
+            const std::string marker = marker_cstr ? marker_cstr : "<__media__>";
+            if (prompt.find(marker) == std::string::npos) {
+                prompt = marker + "\n" + prompt;
+            }
+
+            std::string eval_prefix = prompt;
+            if (gen_audio_active) {
+                size_t split = prompt.rfind("<|im_start|>assistant");
+                if (split == std::string::npos) {
+                    split = prompt.rfind("assistant\n");
+                }
+                if (split != std::string::npos && split > marker.size()) {
+                    eval_prefix = prompt.substr(0, split);
+                    gen_tail = prompt.substr(split);
+                } else {
+                    gen_audio_active = false;
+                }
+            }
+
+            mtmd_helper_init_opt init_opt = mtmd_helper_init_opt_default();
+            mtmd_helper_bitmap_wrapper bmp_wrap = mtmd_helper_bitmap_init_from_file(
+                g_mtmd, audio_path.c_str(), false, init_opt
+            );
+            if (!bmp_wrap.bitmap) {
+                emit_error("Failed to decode WAV/audio input for mmproj.");
+                return;
+            }
+            mtmd::bitmap bmp(bmp_wrap.bitmap);
+            if (!mtmd_bitmap_is_audio(bmp.ptr.get())) {
+                emit_error("Audio input file was not recognized as valid PCM audio.");
+                return;
+            }
+
+            mtmd::input_chunks chunks(mtmd_input_chunks_init());
+            mtmd_input_text text_inp{
+                eval_prefix.c_str(),
+                /* add_special = */ (reset_kv == JNI_TRUE),
+                /* parse_special = */ true
+            };
+            const mtmd_bitmap * bmp_ptr = bmp.ptr.get();
+            if (mtmd_tokenize(g_mtmd, chunks.ptr.get(), &text_inp, &bmp_ptr, 1) != 0) {
+                emit_error("mtmd_tokenize failed on multimodal audio prompt.");
+                return;
+            }
+            prompt_token_count = static_cast<int>(mtmd_helper_get_n_tokens(chunks.ptr.get()));
+            llama_pos new_n_past = g_cur_pos;
+            const bool eval_logits = !gen_audio_active;
+            if (mtmd_helper_eval_chunks(
+                    g_mtmd, g_context, chunks.ptr.get(), g_cur_pos, 0, g_n_batch, eval_logits, &new_n_past) != 0) {
+                emit_error("mtmd_helper_eval_chunks failed evaluating audio embeddings.");
+                return;
+            }
+            g_cur_pos = new_n_past;
+        } else {
+            auto tokens = common_tokenize(
+                g_context,
+                prompt,
+                /* add_special = */ (reset_kv == JNI_TRUE),
+                /* parse_special = */ true
+            );
+            if (tokens.empty()) {
+                emit_error("Prompt tokenized to 0 tokens.");
+                return;
+            }
+            const int max_prompt_tokens = std::max(64, g_n_ctx - OVERFLOW_HEADROOM - 16);
+            if (static_cast<int>(tokens.size()) > max_prompt_tokens) {
+                tokens.erase(tokens.begin(), tokens.begin() + (tokens.size() - max_prompt_tokens));
+            }
+            prompt_token_count = static_cast<int>(tokens.size());
+
+            if (gen_audio_active) {
+                if (g_cur_pos == 0 && tokens.size() >= 2) {
+                    llama_tokens prefix_tokens(tokens.begin(), tokens.end() - 1);
+                    const int decode_rc = decode_tokens_in_batches(prefix_tokens, /*want_last_logit=*/false);
+                    if (decode_rc != 0) {
+                        emit_error("Failed during audio prompt prefix prefill.");
+                        return;
+                    }
+                    gen_tail = common_token_to_piece(g_context, tokens.back(), true);
+                } else if (g_cur_pos > 0) {
+                    gen_tail = prompt;
+                } else {
+                    gen_audio_active = false;
+                }
+            }
+
+            if (!gen_audio_active) {
+                const int decode_rc = decode_tokens_in_batches(tokens, /*want_last_logit=*/true);
+                if (decode_rc == -2) {
+                    if (on_complete) env->CallVoidMethod(j_callback, on_complete);
+                    return;
+                }
+                if (decode_rc != 0) {
+                    emit_error("Failed during prompt evaluation.");
+                    return;
+                }
+            }
+        }
+
+        common_params_sampling sparams;
+        sparams.temp = std::max(0.0f, static_cast<float>(temperature));
+        sparams.top_k = std::max(1, static_cast<int>(top_k));
+        sparams.top_p = std::max(0.05f, std::min(1.0f, static_cast<float>(top_p)));
+        sparams.penalty_repeat = std::max(1.0f, static_cast<float>(repeat_penalty));
+        sparams.penalty_last_n = 64;
+
+        std::vector<float> h_state;
+        if (gen_audio_active) {
+            mtmd_helper::gen_audio::inp ginp;
+            ginp.set_prompt(gen_tail);
+            ginp.data.seq_id = 0;
+            ginp.data.n_past = std::max(1, static_cast<int32_t>(g_cur_pos));
+            ginp.data.stream = true;
+            ginp.data.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
+            ginp.data.out_mode = MTMD_HELPER_GEN_AUDIO_OUT_MIXED;
+            ginp.data.temp = std::max(0.0f, static_cast<float>(temperature));
+            if (gen.set_input(ginp.get()) != 0) {
+                gen_audio_active = false;
+            } else {
+                for (const auto & b : gen.logit_bias()) {
+                    sparams.logit_bias.push_back(b);
+                }
+                int32_t rem = 0;
+                while ((rem = gen.step_prompt(g_n_batch)) > 0) {
+                }
+                if (rem < 0) {
+                    emit_error("Audio generation step_prompt failed.");
+                    return;
+                }
+                const float * h = llama_get_embeddings_ith(g_context, -1);
+                const int n_embd = llama_model_n_embd(g_model);
+                if (!h || n_embd <= 0) {
+                    emit_error("Audio generation missing hidden embeddings.");
+                    return;
+                }
+                h_state.assign(h, h + n_embd);
+            }
+        }
+
+        const auto t_prefill_end = std::chrono::steady_clock::now();
+
+        if (g_sampler) {
+            common_sampler_free(g_sampler);
+            g_sampler = nullptr;
+        }
+        g_sampler = common_sampler_init(g_model, sparams);
+        if (!g_sampler) {
+            emit_error("Failed to initialize sampler.");
+            return;
+        }
+
+        const auto * vocab = llama_model_get_vocab(g_model);
+        const int safe_max_tokens = std::max(32, static_cast<int>(max_tokens));
+        std::string pending_utf8;
+        int generated_tokens = 0;
+        bool recorded_first_token = false;
+        auto t_first_token = t_prefill_end;
+
+        auto emit_piece_tok = [&](llama_token tok, bool check_eog) -> bool {
+            if (tok == LLAMA_TOKEN_NULL) return true;
+            if (check_eog && llama_vocab_is_eog(vocab, tok)) {
+                return false;
+            }
+            if (!llama_vocab_is_control(vocab, tok)) {
+                const std::string piece = common_token_to_piece(g_context, tok);
+                pending_utf8 += piece;
+                if (!recorded_first_token) {
+                    t_first_token = std::chrono::steady_clock::now();
+                    recorded_first_token = true;
+                }
+                if (is_valid_utf8(pending_utf8.c_str()) && !pending_utf8.empty()) {
+                    jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
+                    if (jchunk && on_delta) {
+                        env->CallVoidMethod(j_callback, on_delta, jchunk);
+                    }
+                    if (jchunk) env->DeleteLocalRef(jchunk);
+                    pending_utf8.clear();
+                }
+            }
+            generated_tokens += 1;
+            return generated_tokens < safe_max_tokens;
+        };
+
+        if (gen_audio_active) {
+            std::vector<float> out_pcm;
+            int32_t out_sample_rate = 24000;
+            const int n_embd = llama_model_n_embd(g_model);
+            llama_token sampled = common_sampler_sample(g_sampler, g_context, -1);
+            common_sampler_accept(g_sampler, sampled, true);
+
+            while (!g_cancel_requested.load(std::memory_order_acquire) && generated_tokens < safe_max_tokens) {
+                bool stop = false;
+                const float * h_next = nullptr;
+                if (gen.step_gen(sampled, h_state.data(), &h_next, &stop) != 0) {
+                    break;
+                }
+                if (sampled != LLAMA_TOKEN_NULL && !stop) {
+                    emit_piece_tok(sampled, false);
+                }
+                if (h_next) {
+                    h_state.assign(h_next, h_next + n_embd);
+                }
+                int32_t sr = 0;
+                const char * data = nullptr;
+                size_t data_len = 0;
+                if (gen.get_output(&sr, &data, &data_len) == 0 && data_len > 0 && sr > 0) {
+                    out_sample_rate = sr;
+                    const auto * fptr = reinterpret_cast<const float *>(data);
+                    out_pcm.insert(out_pcm.end(), fptr, fptr + data_len / sizeof(float));
+                }
+                const llama_pos max_pos = llama_memory_seq_pos_max(llama_get_memory(g_context), 0);
+                if (stop || max_pos + 2 >= g_n_ctx) {
+                    break;
+                }
+                if (gen.next_is_text()) {
+                    sampled = common_sampler_sample(g_sampler, g_context, -1);
+                    common_sampler_accept(g_sampler, sampled, true);
+                } else {
+                    sampled = LLAMA_TOKEN_NULL;
+                }
+            }
+            gen.flush();
+            int32_t sr = 0;
+            const char * data = nullptr;
+            size_t data_len = 0;
+            if (gen.get_output(&sr, &data, &data_len) == 0 && data_len > 0 && sr > 0) {
+                out_sample_rate = sr;
+                const auto * fptr = reinterpret_cast<const float *>(data);
+                out_pcm.insert(out_pcm.end(), fptr, fptr + data_len / sizeof(float));
+            }
+            g_cur_pos = std::max(0, llama_memory_seq_pos_max(llama_get_memory(g_context), 0) + 1);
+            if (!out_pcm.empty() && !out_audio_path.empty()) {
+                write_pcm_f32_to_wav16(out_audio_path, out_pcm, out_sample_rate);
+            }
+        } else {
+            llama_token id_last = common_sampler_sample(g_sampler, g_context, -1);
+            common_sampler_accept(g_sampler, id_last, true);
+            bool hit_eog = false;
+            bool keep_going = true;
+            if (llama_vocab_is_eog(vocab, id_last)) {
+                hit_eog = true;
+                keep_going = false;
+            } else {
+                keep_going = emit_piece_tok(id_last, true);
+            }
+
+            while (keep_going && !g_cancel_requested.load(std::memory_order_acquire)) {
+                if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
+                    shift_context_sliding();
+                }
+                g_batch.clear();
+                g_batch.add(id_last, g_cur_pos, 0, true);
+                if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) != 0) {
+                    emit_error("Decode failed during multimodal token generation.");
+                    return;
+                }
+                g_cur_pos += 1;
+                id_last = common_sampler_sample(g_sampler, g_context, -1);
+                common_sampler_accept(g_sampler, id_last, true);
+                if (llama_vocab_is_eog(vocab, id_last)) {
+                    hit_eog = true;
+                    break;
+                }
+                keep_going = emit_piece_tok(id_last, true);
+            }
+            if (!hit_eog && !g_cancel_requested.load(std::memory_order_acquire) && g_cur_pos < g_n_ctx - OVERFLOW_HEADROOM) {
+                g_batch.clear();
+                g_batch.add(id_last, g_cur_pos, 0, false);
+                if (llama_process(g_context, LLAMA_PROCESS_TYPE_DECODE, g_batch.get()) == 0) {
+                    g_cur_pos += 1;
+                }
+            }
+        }
+
+        if (!pending_utf8.empty() && is_valid_utf8(pending_utf8.c_str())) {
+            jstring jchunk = env->NewStringUTF(pending_utf8.c_str());
+            if (jchunk && on_delta) {
+                env->CallVoidMethod(j_callback, on_delta, jchunk);
+            }
+            if (jchunk) env->DeleteLocalRef(jchunk);
+            pending_utf8.clear();
+        }
+
+        const auto t_end = std::chrono::steady_clock::now();
+        const long long ttft_ms = std::max(1LL, std::chrono::duration_cast<std::chrono::milliseconds>(t_first_token - t_start).count());
+        const double prefill_sec = std::max(0.001, std::chrono::duration<double>(t_prefill_end - t_start).count());
+        const double prefill_tps = static_cast<double>(std::max(1, prompt_token_count)) / prefill_sec;
+        const double decode_sec = std::max(0.001, std::chrono::duration<double>(t_end - t_first_token).count());
+        const double decode_tps = (generated_tokens > 1)
+            ? static_cast<double>(generated_tokens - 1) / decode_sec
+            : 0.0;
+
+        if (on_benchmark) {
+            env->CallVoidMethod(
+                j_callback,
+                on_benchmark,
+                static_cast<jlong>(ttft_ms),
+                static_cast<jint>(generated_tokens),
+                static_cast<jdouble>(decode_tps),
+                static_cast<jint>(prompt_token_count),
+                static_cast<jdouble>(prefill_tps)
+            );
+        }
+        if (on_complete) {
+            env->CallVoidMethod(j_callback, on_complete);
+        }
+    } catch (const std::exception & e) {
+        set_last_error(e.what());
+        emit_error(e.what());
+    } catch (...) {
+        set_last_error("Unknown native multimodal generation exception");
+        emit_error("Unknown native multimodal generation exception.");
     }
 }
 

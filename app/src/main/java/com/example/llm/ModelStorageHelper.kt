@@ -70,6 +70,19 @@ object ModelStorageHelper {
         )
     }
 
+    fun detectAudioCapableName(fileName: String, format: ModelFormat): Boolean {
+        if (format != ModelFormat.LITERT_LM) return false
+        val lower = fileName.lowercase()
+        val keywords = listOf(
+            "gemma-3n", "gemma3n", "gemma-4", "gemma4",
+            "audio", "omni", "speech", "voice", "ultravox",
+        )
+        return keywords.any { lower.contains(it) }
+    }
+
+    fun voiceMessagesDir(context: Context): File =
+        File(context.filesDir, "voice_messages").apply { mkdirs() }
+
     fun verifyGgufFileMagic(path: String): Boolean = runCatching {
         val header = ByteArray(4)
         FileInputStream(File(path)).use { input ->

@@ -60,6 +60,8 @@ class TuningPreferencesStore(private val context: Context) {
         val SHOW_TELEMETRY = booleanPreferencesKey("show_telemetry_strip")
         val THEME_PREF = stringPreferencesKey("theme_preference")
         val CUSTOM_THEME_HEX = stringPreferencesKey("custom_theme_seed_hex")
+        val REPLY_IN_AUDIO_ENABLED = booleanPreferencesKey("reply_in_audio_enabled")
+        val HANDS_FREE_NATIVE_AUDIO = booleanPreferencesKey("hands_free_native_audio")
     }
 
     private fun defaultThreads(): Int = CpuTopologyHelper.detectedProfile.bigCoreCount
@@ -111,6 +113,8 @@ class TuningPreferencesStore(private val context: Context) {
             showTelemetryStrip = prefs[Keys.SHOW_TELEMETRY] ?: true,
             themePreference = themePref,
             customThemeSeedHex = prefs[Keys.CUSTOM_THEME_HEX] ?: "",
+            replyInAudioEnabled = prefs[Keys.REPLY_IN_AUDIO_ENABLED] ?: false,
+            handsFreeSendNativeAudio = prefs[Keys.HANDS_FREE_NATIVE_AUDIO] ?: true,
         )
     }
 
@@ -154,6 +158,8 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.SHOW_TELEMETRY] = updated.showTelemetryStrip
             prefs[Keys.THEME_PREF] = updated.themePreference.name
             prefs[Keys.CUSTOM_THEME_HEX] = updated.customThemeSeedHex
+            prefs[Keys.REPLY_IN_AUDIO_ENABLED] = updated.replyInAudioEnabled
+            prefs[Keys.HANDS_FREE_NATIVE_AUDIO] = updated.handsFreeSendNativeAudio
         }
     }
 }
