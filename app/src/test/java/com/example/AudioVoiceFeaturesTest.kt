@@ -29,6 +29,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import com.example.ui.components.ComposerBar
+import com.example.ui.ComposerVoiceState
+import com.example.ui.theme.PocketLmTheme
+import org.junit.Rule
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -37,6 +48,9 @@ import java.nio.ByteOrder
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class AudioVoiceFeaturesTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
 
     private lateinit var context: Context
     private lateinit var database: AppDatabase
@@ -298,5 +312,56 @@ class AudioVoiceFeaturesTest {
             assertTrue(cols.contains("isAudioReply"))
         }
         helper.close()
+    }
+
+    @Test
+    fun `composer recording bar stays visible across rapid waveform updates`() {
+        var voiceState by mutableStateOf<ComposerVoiceState>(ComposerVoiceState.Idle)
+        composeTestRule.setContent {
+            PocketLmTheme(uiFontSizeSp = 17f) {
+                ComposerBar(
+                    inputText = "",
+                    onInputChange = {},
+                    isGenerating = false,
+                    isUpdatingLore = false,
+                    activeModelSupportsAudio = true,
+                    voiceState = voiceState,
+                    onSend = {},
+                    onStop = {},
+                    onTriggerLoreUpdate = {},
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.mainClock.autoAdvance = false
+        voiceState = ComposerVoiceState.Recording(
+            liveRms = 0.25f,
+            waveformBars = listOf(0.2f, 0.4f, 0.6f),
+            elapsedMs = 400L,
+        )
+        // Complete the initial Idle -> Recording transition once
+        composeTestRule.mainClock.advanceTimeBy(400L)
+        composeTestRule.waitForIdle()
+
+        // Simulate rapid ~50ms AudioRecord chunk emissions; AnimatedContent must NOT restart fade-in
+        val chunks = listOf(
+            listOf(0.2f, 0.5f, 0.7f, 0.3f) to 850L,
+            listOf(0.5f, 0.7f, 0.3f, 0.8f) to 910L,
+            listOf(0.7f, 0.3f, 0.8f, 0.6f) to 970L,
+            listOf(0.3f, 0.8f, 0.6f, 0.9f) to 1050L,
+        )
+        for ((bars, elapsed) in chunks) {
+            voiceState = ComposerVoiceState.Recording(
+                liveRms = bars.last(),
+                waveformBars = bars,
+                elapsedMs = elapsed,
+            )
+            composeTestRule.mainClock.advanceTimeBy(50L)
+            composeTestRule.onNodeWithTag("discard_recording_button").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("recording_waveform").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("stop_recording_button").assertIsDisplayed()
+        }
+        composeTestRule.onNodeWithText("0:01").assertIsDisplayed()
     }
 }

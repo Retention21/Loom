@@ -1303,9 +1303,31 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
             gen_audio_active = gen.valid();
         }
 
+        struct EmbeddingsModeGuard {
+            llama_context * ctx = nullptr;
+            bool enabled = false;
+            void set(llama_context * c, bool on) {
+                ctx = c;
+                if (ctx && enabled != on) {
+                    llama_set_embeddings(ctx, on);
+                    enabled = on;
+                }
+            }
+            ~EmbeddingsModeGuard() {
+                if (ctx && enabled) {
+                    llama_set_embeddings(ctx, false);
+                }
+            }
+        } embd_guard;
+        if (gen_audio_active) {
+            embd_guard.set(g_context, true);
+        }
+
         const auto t_start = std::chrono::steady_clock::now();
         int prompt_token_count = 0;
         std::string gen_tail;
+        bool deferred_tail_tokens_only = false;
+        llama_tokens deferred_tail_tokens;
 
         if (!audio_path.empty()) {
             const char * marker_cstr = mtmd_default_marker();
@@ -1318,6 +1340,12 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
             if (gen_audio_active) {
                 size_t split = prompt.rfind("<|im_start|>assistant");
                 if (split == std::string::npos) {
+                    split = prompt.rfind("<start_of_turn>model");
+                }
+                if (split == std::string::npos) {
+                    split = prompt.rfind("<|start_header_id|>assistant");
+                }
+                if (split == std::string::npos) {
                     split = prompt.rfind("assistant\n");
                 }
                 if (split != std::string::npos && split > marker.size()) {
@@ -1325,6 +1353,7 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
                     gen_tail = prompt.substr(split);
                 } else {
                     gen_audio_active = false;
+                    embd_guard.set(g_context, false);
                 }
             }
 
@@ -1381,17 +1410,49 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
 
             if (gen_audio_active) {
                 if (g_cur_pos == 0 && tokens.size() >= 2) {
-                    llama_tokens prefix_tokens(tokens.begin(), tokens.end() - 1);
-                    const int decode_rc = decode_tokens_in_batches(prefix_tokens, /*want_last_logit=*/false);
-                    if (decode_rc != 0) {
-                        emit_error("Failed during audio prompt prefix prefill.");
-                        return;
+                    size_t split = prompt.rfind("<|im_start|>assistant");
+                    if (split == std::string::npos) {
+                        split = prompt.rfind("<start_of_turn>model");
                     }
-                    gen_tail = common_token_to_piece(g_context, tokens.back(), true);
+                    if (split == std::string::npos) {
+                        split = prompt.rfind("<|start_header_id|>assistant");
+                    }
+                    if (split != std::string::npos && split > 0) {
+                        std::string prefix_str = prompt.substr(0, split);
+                        std::string tail_str = prompt.substr(split);
+                        auto prefix_tokens = common_tokenize(
+                            g_context, prefix_str, /* add_special = */ (reset_kv == JNI_TRUE), /* parse_special = */ true);
+                        auto tail_tokens = common_tokenize(
+                            g_context, tail_str, /* add_special = */ false, /* parse_special = */ true);
+                        if (!prefix_tokens.empty() && !tail_tokens.empty()) {
+                            const int decode_rc = decode_tokens_in_batches(prefix_tokens, /*want_last_logit=*/false);
+                            if (decode_rc != 0) {
+                                emit_error("Failed during audio prompt prefix prefill.");
+                                return;
+                            }
+                            gen_tail = std::move(tail_str);
+                            deferred_tail_tokens_only = true;
+                            deferred_tail_tokens = std::move(tail_tokens);
+                        }
+                    }
+                    if (gen_tail.empty()) {
+                        llama_tokens prefix_tokens(tokens.begin(), tokens.end() - 1);
+                        const int decode_rc = decode_tokens_in_batches(prefix_tokens, /*want_last_logit=*/false);
+                        if (decode_rc != 0) {
+                            emit_error("Failed during audio prompt prefix prefill.");
+                            return;
+                        }
+                        deferred_tail_tokens_only = true;
+                        deferred_tail_tokens = { tokens.back() };
+                        gen_tail = common_token_to_piece(g_context, tokens.back(), true);
+                    }
                 } else if (g_cur_pos > 0) {
                     gen_tail = prompt;
+                    deferred_tail_tokens_only = true;
+                    deferred_tail_tokens = tokens;
                 } else {
                     gen_audio_active = false;
+                    embd_guard.set(g_context, false);
                 }
             }
 
@@ -1420,13 +1481,27 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
             mtmd_helper::gen_audio::inp ginp;
             ginp.set_prompt(gen_tail);
             ginp.data.seq_id = 0;
-            ginp.data.n_past = std::max(1, static_cast<int32_t>(g_cur_pos));
+            ginp.data.n_past = std::max(0, static_cast<int32_t>(g_cur_pos));
             ginp.data.stream = true;
             ginp.data.out_type = MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
             ginp.data.out_mode = MTMD_HELPER_GEN_AUDIO_OUT_MIXED;
             ginp.data.temp = std::max(0.0f, static_cast<float>(temperature));
             if (gen.set_input(ginp.get()) != 0) {
+                LOGW("mtmd gen.set_input returned non-zero; falling back to text generation.");
                 gen_audio_active = false;
+                embd_guard.set(g_context, false);
+                if (deferred_tail_tokens_only && !deferred_tail_tokens.empty()) {
+                    if (decode_tokens_in_batches(deferred_tail_tokens, /*want_last_logit=*/true) != 0) {
+                        emit_error("Failed evaluating fallback tail tokens.");
+                        return;
+                    }
+                } else if (!gen_tail.empty()) {
+                    auto tail_toks = common_tokenize(g_context, gen_tail, /* add_special = */ false, /* parse_special = */ true);
+                    if (!tail_toks.empty() && decode_tokens_in_batches(tail_toks, /*want_last_logit=*/true) != 0) {
+                        emit_error("Failed evaluating multimodal fallback tail tokens.");
+                        return;
+                    }
+                }
             } else {
                 for (const auto & b : gen.logit_bias()) {
                     sparams.logit_bias.push_back(b);
@@ -1441,6 +1516,8 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
                 const float * h = llama_get_embeddings_ith(g_context, -1);
                 const int n_embd = llama_model_n_embd(g_model);
                 if (!h || n_embd <= 0) {
+                    LOGE("Audio generation missing hidden embeddings (n_embd=%d, cur_pos=%d, type=%d)",
+                         n_embd, static_cast<int>(g_cur_pos), static_cast<int>(mtmd_gen_audio_get_info(g_mtmd).type));
                     emit_error("Audio generation missing hidden embeddings.");
                     return;
                 }
@@ -1496,10 +1573,22 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
             std::vector<float> out_pcm;
             int32_t out_sample_rate = 24000;
             const int n_embd = llama_model_n_embd(g_model);
-            llama_token sampled = common_sampler_sample(g_sampler, g_context, -1);
-            common_sampler_accept(g_sampler, sampled, true);
+            auto sample_gen_next = [&]() -> llama_token {
+                if (!gen.next_is_text()) {
+                    return LLAMA_TOKEN_NULL;
+                }
+                llama_token tok = common_sampler_sample(g_sampler, g_context, -1);
+                common_sampler_accept(g_sampler, tok, true);
+                return tok;
+            };
+            llama_token sampled = sample_gen_next();
+            const int max_gen_steps = std::max(safe_max_tokens * 8, 2048);
+            int gen_steps = 0;
 
-            while (!g_cancel_requested.load(std::memory_order_acquire) && generated_tokens < safe_max_tokens) {
+            while (!g_cancel_requested.load(std::memory_order_acquire) &&
+                   generated_tokens < safe_max_tokens &&
+                   gen_steps < max_gen_steps) {
+                gen_steps++;
                 bool stop = false;
                 const float * h_next = nullptr;
                 if (gen.step_gen(sampled, h_state.data(), &h_next, &stop) != 0) {
@@ -1523,12 +1612,7 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateMultimodalStream(
                 if (stop || max_pos + 2 >= g_n_ctx) {
                     break;
                 }
-                if (gen.next_is_text()) {
-                    sampled = common_sampler_sample(g_sampler, g_context, -1);
-                    common_sampler_accept(g_sampler, sampled, true);
-                } else {
-                    sampled = LLAMA_TOKEN_NULL;
-                }
+                sampled = sample_gen_next();
             }
             gen.flush();
             int32_t sr = 0;

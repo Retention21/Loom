@@ -1253,9 +1253,22 @@ fun ComposerBar(
                 .fillMaxWidth()
                 .widthIn(max = 680.dp),
         ) {
-            AnimatedContent(targetState = voiceState, label = "composerVoiceTransition") { state ->
-                when (state) {
-                    ComposerVoiceState.Idle -> {
+            val voiceMode = when (voiceState) {
+                ComposerVoiceState.Idle -> 0
+                is ComposerVoiceState.Recording -> 1
+                is ComposerVoiceState.Review -> 2
+            }
+            var lastRecording by remember { mutableStateOf<ComposerVoiceState.Recording?>(null) }
+            var lastReview by remember { mutableStateOf<ComposerVoiceState.Review?>(null) }
+            if (voiceState is ComposerVoiceState.Recording) {
+                lastRecording = voiceState
+            } else if (voiceState is ComposerVoiceState.Review) {
+                lastReview = voiceState
+            }
+
+            AnimatedContent(targetState = voiceMode, label = "composerVoiceTransition") { mode ->
+                when (mode) {
+                    0 -> {
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             modifier = Modifier
@@ -1377,7 +1390,8 @@ fun ComposerBar(
                         }
                     }
 
-                    is ComposerVoiceState.Recording -> {
+                    1 -> {
+                        val recState = (voiceState as? ComposerVoiceState.Recording) ?: lastRecording ?: ComposerVoiceState.Recording()
                         val pulseTransition = rememberInfiniteTransition(label = "recPulse")
                         val dotAlpha by pulseTransition.animateFloat(
                             initialValue = 0.35f,
@@ -1417,13 +1431,13 @@ fun ComposerBar(
                             )
 
                             LoomText(
-                                text = formatAudioDurationMs(state.elapsedMs),
+                                text = formatAudioDurationMs(recState.elapsedMs),
                                 style = LoomTheme.typography.labelLarge,
                                 color = LoomTheme.colors.onSurface,
                             )
 
-                            val liveBars = remember(state.waveformBars) {
-                                val src = state.waveformBars
+                            val liveBars = remember(recState.waveformBars) {
+                                val src = recState.waveformBars
                                 if (src.isEmpty()) List(26) { 0.14f }
                                 else if (src.size >= 26) src.takeLast(26)
                                 else List(26 - src.size) { 0.12f } + src
@@ -1432,10 +1446,11 @@ fun ComposerBar(
                                 bars = liveBars,
                                 progress = 1f,
                                 activeColor = LoomTheme.colors.primary,
-                                inactiveColor = LoomTheme.colors.onSurfaceVariant.copy(alpha = 0.35f),
+                                inactiveColor = LoomTheme.colors.primary.copy(alpha = 0.35f),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(30.dp),
+                                    .height(30.dp)
+                                    .testTag("recording_waveform"),
                             )
 
                             LoomIconButton(
@@ -1455,77 +1470,80 @@ fun ComposerBar(
                         }
                     }
 
-                    is ComposerVoiceState.Review -> {
-                        val previewKey = "composer_preview"
-                        val isPreviewPlaying = playbackState.playingKey == previewKey && playbackState.isPlaying
-                        val previewProgress = if (playbackState.playingKey == previewKey) playbackState.progress else 0f
-                        val reviewBars = remember(state.clip.waveformCsv) {
-                            WavFormatHelper.parseWaveformCsv(state.clip.waveformCsv, targetBars = 24)
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                        ) {
-                            LoomIconButton(
-                                onClick = { onTogglePreviewPlay(state.clip.filePath) },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(LoomTheme.colors.primaryContainer)
-                                    .testTag("preview_voice_play_button"),
-                            ) {
-                                LoomIcon(
-                                    imageVector = if (isPreviewPlaying) LoomIcons.Pause else LoomIcons.PlayArrow,
-                                    contentDescription = if (isPreviewPlaying) "Pause preview" else "Play preview",
-                                    tint = LoomTheme.colors.onPrimaryContainer,
-                                )
+                    else -> {
+                        val revState = (voiceState as? ComposerVoiceState.Review) ?: lastReview
+                        if (revState != null) {
+                            val previewKey = "composer_preview"
+                            val isPreviewPlaying = playbackState.playingKey == previewKey && playbackState.isPlaying
+                            val previewProgress = if (playbackState.playingKey == previewKey) playbackState.progress else 0f
+                            val reviewBars = remember(revState.clip.waveformCsv) {
+                                WavFormatHelper.parseWaveformCsv(revState.clip.waveformCsv, targetBars = 24)
                             }
-
-                            WaveformBarsCanvas(
-                                bars = reviewBars,
-                                progress = previewProgress,
-                                activeColor = LoomTheme.colors.primary,
-                                inactiveColor = LoomTheme.colors.onSurfaceVariant.copy(alpha = 0.4f),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(28.dp),
-                            )
-
-                            LoomText(
-                                text = formatAudioDurationMs(state.clip.durationMs),
-                                style = LoomTheme.typography.labelSmall,
-                                color = LoomTheme.colors.onSurfaceVariant,
-                            )
-
-                            LoomIconButton(
-                                onClick = onDiscardVoice,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("discard_voice_button"),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
                             ) {
-                                LoomIcon(
-                                    imageVector = LoomIcons.Delete,
-                                    contentDescription = "Discard recorded voice clip",
-                                    tint = LoomTheme.colors.error,
-                                )
-                            }
+                                LoomIconButton(
+                                    onClick = { onTogglePreviewPlay(revState.clip.filePath) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(LoomTheme.colors.primaryContainer)
+                                        .testTag("preview_voice_play_button"),
+                                ) {
+                                    LoomIcon(
+                                        imageVector = if (isPreviewPlaying) LoomIcons.Pause else LoomIcons.PlayArrow,
+                                        contentDescription = if (isPreviewPlaying) "Pause preview" else "Play preview",
+                                        tint = LoomTheme.colors.onPrimaryContainer,
+                                    )
+                                }
 
-                            LoomIconButton(
-                                onClick = onSendVoice,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .background(LoomTheme.colors.primary)
-                                    .testTag("send_voice_button"),
-                            ) {
-                                LoomIcon(
-                                    imageVector = LoomIcons.Send,
-                                    contentDescription = "Send voice message",
-                                    tint = LoomTheme.colors.onPrimary,
+                                WaveformBarsCanvas(
+                                    bars = reviewBars,
+                                    progress = previewProgress,
+                                    activeColor = LoomTheme.colors.primary,
+                                    inactiveColor = LoomTheme.colors.onSurfaceVariant.copy(alpha = 0.4f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(28.dp),
                                 )
+
+                                LoomText(
+                                    text = formatAudioDurationMs(revState.clip.durationMs),
+                                    style = LoomTheme.typography.labelSmall,
+                                    color = LoomTheme.colors.onSurfaceVariant,
+                                )
+
+                                LoomIconButton(
+                                    onClick = onDiscardVoice,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("discard_voice_button"),
+                                ) {
+                                    LoomIcon(
+                                        imageVector = LoomIcons.Delete,
+                                        contentDescription = "Discard recorded voice clip",
+                                        tint = LoomTheme.colors.error,
+                                    )
+                                }
+
+                                LoomIconButton(
+                                    onClick = onSendVoice,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(LoomTheme.colors.primary)
+                                        .testTag("send_voice_button"),
+                                ) {
+                                    LoomIcon(
+                                        imageVector = LoomIcons.Send,
+                                        contentDescription = "Send voice message",
+                                        tint = LoomTheme.colors.onPrimary,
+                                    )
+                                }
                             }
                         }
                     }
