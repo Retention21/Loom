@@ -39,10 +39,6 @@ class PocketLmRepository(
     }
 
     suspend fun deleteConversation(conversationId: Long) {
-        val audioPaths = conversationDao.getAudioPathsForConversation(conversationId)
-        audioPaths.forEach { path ->
-            runCatching { File(path).delete() }
-        }
         conversationDao.deleteConversationById(conversationId)
     }
 
@@ -53,10 +49,6 @@ class PocketLmRepository(
         tokensPerSecond: Double? = null,
         timeToFirstTokenMs: Long? = null,
         engineLabel: String? = null,
-        audioPath: String? = null,
-        audioDurationMs: Long = 0L,
-        audioWaveformCsv: String = "",
-        isAudioReply: Boolean = false,
     ): Long {
         return conversationDao.insertMessage(
             ChatMessageEntity(
@@ -66,10 +58,6 @@ class PocketLmRepository(
                 tokensPerSecond = tokensPerSecond,
                 timeToFirstTokenMs = timeToFirstTokenMs,
                 engineLabel = engineLabel,
-                audioPath = audioPath,
-                audioDurationMs = audioDurationMs,
-                audioWaveformCsv = audioWaveformCsv,
-                isAudioReply = isAudioReply,
             )
         )
     }
@@ -128,49 +116,8 @@ class PocketLmRepository(
         modelDao.updateLocalPath(modelId, localPath)
     }
 
-    suspend fun updateSupportsAudio(modelId: Long, supportsAudio: Boolean) {
-        modelDao.updateSupportsAudio(modelId, supportsAudio)
-    }
-
-    suspend fun attachMmproj(
-        modelId: Long,
-        uriString: String?,
-        localPath: String,
-        displayName: String,
-        fileSizeBytes: Long,
-    ) {
-        val existing = modelDao.getModelById(modelId)
-        if (existing?.mmprojLocalPath != null && existing.mmprojLocalPath != localPath) {
-            runCatching { File(existing.mmprojLocalPath).delete() }
-        }
-        modelDao.updateMmproj(
-            id = modelId,
-            uriString = uriString,
-            localPath = localPath,
-            displayName = displayName,
-            fileSizeBytes = fileSizeBytes,
-        )
-    }
-
-    suspend fun detachMmproj(modelId: Long) {
-        val existing = modelDao.getModelById(modelId)
-        existing?.mmprojLocalPath?.let { path ->
-            runCatching { File(path).delete() }
-        }
-        modelDao.updateMmproj(
-            id = modelId,
-            uriString = null,
-            localPath = null,
-            displayName = null,
-            fileSizeBytes = 0L,
-        )
-    }
-
     suspend fun deleteModel(model: ImportedModelEntity) {
         model.localPath?.let { path ->
-            runCatching { File(path).delete() }
-        }
-        model.mmprojLocalPath?.let { path ->
             runCatching { File(path).delete() }
         }
         modelDao.deleteModelById(model.id)

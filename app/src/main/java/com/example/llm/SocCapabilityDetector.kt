@@ -91,6 +91,8 @@ data class SocCapabilityProfile(
             }
         )
         val vulkanStatus = when {
+            isEmulator ->
+                "Emulator detected (Vulkan GPU offload skipped; using CPU)"
             nativeVulkanCompiled && vulkanDeviceName.isNotBlank() ->
                 "ggml-vulkan READY ($vulkanDeviceName${androidVulkanVersion?.let { " · $it" } ?: ""})"
             nativeVulkanCompiled ->

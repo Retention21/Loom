@@ -1,7 +1,5 @@
 package com.example.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,9 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.ImportedModelEntity
 import com.example.data.model.ModelRole
 import com.example.ui.components.AppDrawerContent
 import com.example.ui.components.BenchmarkSheet
@@ -42,7 +38,6 @@ import com.example.ui.components.ChatMessageList
 import com.example.ui.components.ChatTopBar
 import com.example.ui.components.ComposerBar
 import com.example.ui.components.EmptyChatView
-import com.example.ui.components.HandsFreeVoiceOverlay
 import com.example.ui.components.LoomAlertDialog
 import com.example.ui.components.LoomButton
 import com.example.ui.components.LoomModalDrawer
@@ -70,10 +65,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     val telemetry by viewModel.telemetry.collectAsStateWithLifecycle()
     val benchmarkProgress by viewModel.benchmarkProgress.collectAsStateWithLifecycle()
     val benchmarkResults by viewModel.benchmarkResults.collectAsStateWithLifecycle()
-    val composerVoiceState by viewModel.composerVoiceState.collectAsStateWithLifecycle()
-    val playbackState by viewModel.playbackState.collectAsStateWithLifecycle()
-    val handsFreeState by viewModel.handsFreeState.collectAsStateWithLifecycle()
-    val activeModelSupportsAudio by viewModel.activeModelSupportsAudio.collectAsStateWithLifecycle()
 
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { LoomSnackbarHostState() }
@@ -85,8 +76,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     var showBenchmarkSheet by rememberSaveable { mutableStateOf(false) }
     var showTechnicalLogsSheet by rememberSaveable { mutableStateOf(false) }
     var pendingImportRole by remember { mutableStateOf(ModelRole.CHAT) }
-    var pendingMmprojModel by remember { mutableStateOf<ImportedModelEntity?>(null) }
-    var pendingAudioAction by remember { mutableStateOf<String?>(null) }
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -108,44 +97,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
         }
     }
 
-    val mmprojPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        val target = pendingMmprojModel
-        pendingMmprojModel = null
-        if (uri != null && target != null) {
-            viewModel.attachMmprojToModel(target, uri)
-        }
-    }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        val action = pendingAudioAction
-        pendingAudioAction = null
-        if (granted) {
-            when (action) {
-                "record" -> viewModel.startVoiceRecording()
-                "handsfree" -> viewModel.openHandsFreeMode()
-            }
-        } else {
-            viewModel.onAudioPermissionDenied()
-        }
-    }
-
-    fun runWithMicPermission(action: String, block: () -> Unit) {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            block()
-        } else {
-            pendingAudioAction = action
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
-    }
-
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -155,8 +106,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     var showExitConfirmation by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(
-        enabled = !handsFreeState.isOpen &&
-            (drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
+        enabled = drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet,
     ) {
         when {
             showTechnicalLogsSheet -> showTechnicalLogsSheet = false
@@ -168,7 +118,7 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
     }
 
     BackHandler(
-        enabled = !handsFreeState.isOpen && !showExitConfirmation &&
+        enabled = !showExitConfirmation &&
             !(drawerOpen || showModelSheet || showLorebookSheet || showBenchmarkSheet || showTechnicalLogsSheet),
     ) {
         showExitConfirmation = true
@@ -232,11 +182,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         onOpenLorebook = { showLorebookSheet = true },
                         onToggleTelemetry = { viewModel.toggleTelemetryStrip() },
                         onNewChat = { viewModel.startNewChat() },
-                        onOpenHandsFreeVoice = {
-                            runWithMicPermission("handsfree") {
-                                viewModel.openHandsFreeMode()
-                            }
-                        },
                     )
                 }
             },
@@ -246,13 +191,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                     onInputChange = { inputText = it },
                     isGenerating = uiState.isGenerating,
                     isUpdatingLore = uiState.isUpdatingLorebook,
-                    activeModelSupportsAudio = activeModelSupportsAudio,
-                    replyInAudioEnabled = tuning.replyInAudioEnabled,
-                    onToggleReplyInAudio = {
-                        viewModel.updateTuning { it.copy(replyInAudioEnabled = !it.replyInAudioEnabled) }
-                    },
-                    voiceState = composerVoiceState,
-                    playbackState = playbackState,
                     onSend = {
                         val toSend = inputText
                         inputText = ""
@@ -260,25 +198,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                     },
                     onStop = { viewModel.cancelGeneration() },
                     onTriggerLoreUpdate = { viewModel.triggerManualLorebookUpdate() },
-                    onMicClick = {
-                        if (!activeModelSupportsAudio) {
-                            viewModel.notifyVoiceRequiresAudioModel()
-                        } else {
-                            runWithMicPermission("record") {
-                                viewModel.startVoiceRecording()
-                            }
-                        }
-                    },
-                    onStopRecording = { viewModel.stopVoiceRecording() },
-                    onDiscardVoice = { viewModel.discardRecordedVoiceClip() },
-                    onTogglePreviewPlay = { path ->
-                        viewModel.togglePlayVoiceClip("composer_preview", path)
-                    },
-                    onSendVoice = {
-                        val caption = inputText
-                        inputText = ""
-                        viewModel.sendVoiceMessage(caption)
-                    },
                 )
             },
         ) { bodyModifier ->
@@ -323,10 +242,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                         chatFontSizeSp = tuning.chatFontSizeSp,
                         chatLineSpacingMultiplier = tuning.chatLineSpacingMultiplier,
                         scrollToBottomNonce = uiState.scrollToBottomNonce,
-                        playbackState = playbackState,
-                        onTogglePlayAudio = { key, path ->
-                            viewModel.togglePlayVoiceClip(key, path)
-                        },
                         onEditAndRegenerate = { msgId, updatedText ->
                             viewModel.editUserMessageAndRegenerate(msgId, updatedText)
                         },
@@ -368,14 +283,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                 showBenchmarkSheet = true
             },
             onOpenTechnicalLogs = { showTechnicalLogsSheet = true },
-            onAttachMmproj = { model ->
-                pendingMmprojModel = model
-                mmprojPickerLauncher.launch(arrayOf("*/*"))
-            },
-            onDetachMmproj = { model -> viewModel.detachMmprojFromModel(model) },
-            onToggleSupportsAudio = { model, enabled ->
-                viewModel.toggleModelSupportsAudio(model, enabled)
-            },
         )
     }
 
@@ -448,24 +355,6 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
                     LoomText("Stay", style = LoomTheme.typography.labelLarge)
                 }
             },
-        )
-    }
-
-    AnimatedVisibility(
-        visible = handsFreeState.isOpen,
-        enter = fadeIn(),
-        exit = fadeOut(),
-    ) {
-        HandsFreeVoiceOverlay(
-            state = handsFreeState,
-            modelName = modelState.loadedModel?.displayName,
-            activeModelSupportsAudio = activeModelSupportsAudio,
-            useNativeAudioInput = tuning.handsFreeSendNativeAudio,
-            onToggleNativeAudioInput = { viewModel.toggleHandsFreeNativeAudio() },
-            onToggleMute = { viewModel.toggleHandsFreeMute() },
-            onTogglePause = { viewModel.toggleHandsFreePause() },
-            onInterruptAndListen = { viewModel.interruptHandsFreeAndListen() },
-            onClose = { viewModel.closeHandsFreeMode() },
         )
     }
 }

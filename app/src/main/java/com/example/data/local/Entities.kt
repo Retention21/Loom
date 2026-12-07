@@ -24,15 +24,7 @@ data class ImportedModelEntity(
     val isActiveForRole: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     val lastUsedAt: Long = 0L,
-    val supportsAudio: Boolean = false,
-    val mmprojUriString: String? = null,
-    val mmprojLocalPath: String? = null,
-    val mmprojDisplayName: String? = null,
-    val mmprojFileSizeBytes: Long = 0L,
-) {
-    val isAudioCapable: Boolean
-        get() = supportsAudio || !mmprojLocalPath.isNullOrBlank()
-}
+)
 
 @Entity(tableName = "conversations")
 data class ConversationEntity(
@@ -64,14 +56,7 @@ data class ChatMessageEntity(
     val timeToFirstTokenMs: Long? = null,
     val engineLabel: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val audioPath: String? = null,
-    val audioDurationMs: Long = 0L,
-    val audioWaveformCsv: String = "",
-    val isAudioReply: Boolean = false,
-) {
-    val hasAudioClip: Boolean
-        get() = !audioPath.isNullOrBlank()
-}
+)
 
 @Entity(
     tableName = "lorebook_entries",

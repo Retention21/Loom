@@ -35,10 +35,6 @@ interface LlmInferenceEngine {
     val loadedModelId: Long?
     val runtimeDetail: String?
         get() = null
-    val supportsAudioInput: Boolean
-        get() = false
-    val supportsNativeAudioGen: Boolean
-        get() = false
 
     suspend fun loadModel(
         model: ImportedModelEntity,
@@ -53,8 +49,6 @@ interface LlmInferenceEngine {
         tuning: InferenceTuningConfig,
         conversationId: Long? = null,
         loreContext: String = "",
-        audioFilePath: String? = null,
-        outputAudioPath: String? = null,
     ): Flow<String>
 
     suspend fun generateSingleShot(
@@ -65,8 +59,6 @@ interface LlmInferenceEngine {
     ): String
 
     fun consumeLastTurnBenchmark(): EngineTurnBenchmark? = null
-
-    fun consumeLastGeneratedAudioPath(): String? = null
 
     suspend fun resetConversationCache() = Unit
 

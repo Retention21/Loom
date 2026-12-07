@@ -96,9 +96,6 @@ fun ModelAndTuningSheet(
     onRefreshShaderCache: () -> Unit,
     onOpenBenchmark: () -> Unit = {},
     onOpenTechnicalLogs: () -> Unit = {},
-    onAttachMmproj: (ImportedModelEntity) -> Unit = {},
-    onDetachMmproj: (ImportedModelEntity) -> Unit = {},
-    onToggleSupportsAudio: (ImportedModelEntity, Boolean) -> Unit = { _, _ -> },
 ) {
     var selectedTab by remember { mutableIntStateOf(initialTab) }
 
@@ -141,9 +138,6 @@ fun ModelAndTuningSheet(
                     onLoadChatModel = onLoadChatModel,
                     onUnloadModel = onUnloadModel,
                     onDeleteModel = onDeleteModel,
-                    onAttachMmproj = onAttachMmproj,
-                    onDetachMmproj = onDetachMmproj,
-                    onToggleSupportsAudio = onToggleSupportsAudio,
                 )
                 1 -> TuningTabContent(
                     tuning = tuning,
@@ -179,9 +173,6 @@ private fun ModelsTabContent(
     onLoadChatModel: (ImportedModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
     onDeleteModel: (ImportedModelEntity) -> Unit,
-    onAttachMmproj: (ImportedModelEntity) -> Unit,
-    onDetachMmproj: (ImportedModelEntity) -> Unit,
-    onToggleSupportsAudio: (ImportedModelEntity, Boolean) -> Unit,
 ) {
     val isKleidiaiEnabled = tuning.enableKleidiai
 
@@ -281,9 +272,6 @@ private fun ModelsTabContent(
                     onLoad = { onLoadChatModel(model) },
                     onUnload = onUnloadModel,
                     onDelete = { onDeleteModel(model) },
-                    onAttachMmproj = { onAttachMmproj(model) },
-                    onDetachMmproj = { onDetachMmproj(model) },
-                    onToggleSupportsAudio = { enabled -> onToggleSupportsAudio(model, enabled) },
                 )
             }
         }
@@ -301,9 +289,6 @@ private fun ModelConfigCard(
     onLoad: () -> Unit,
     onUnload: () -> Unit,
     onDelete: () -> Unit,
-    onAttachMmproj: () -> Unit,
-    onDetachMmproj: () -> Unit,
-    onToggleSupportsAudio: (Boolean) -> Unit,
 ) {
     LoomSurface(
         shape = RoundedCornerShape(18.dp),
@@ -426,134 +411,6 @@ private fun ModelConfigCard(
                         LoomText(cpuLabel, style = LoomTheme.typography.labelMedium)
                     },
                 )
-            }
-
-            if (model.format == ModelFormat.GGUF && model.role == ModelRole.CHAT) {
-                Spacer(modifier = Modifier.height(8.dp))
-                LoomSurface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = LoomTheme.colors.surfaceContainerHigh,
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (model.mmprojLocalPath != null) {
-                            LoomTheme.colors.primary.copy(alpha = 0.45f)
-                        } else {
-                            LoomTheme.colors.outlineVariant
-                        },
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(10.dp),
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                LoomIcon(
-                                    imageVector = LoomIcons.GraphicEq,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = if (model.mmprojLocalPath != null) {
-                                        LoomTheme.colors.primary
-                                    } else {
-                                        LoomTheme.colors.onSurfaceVariant
-                                    },
-                                )
-                                Column {
-                                    LoomText(
-                                        text = "Audio Projector (mmproj)",
-                                        style = LoomTheme.typography.labelMedium,
-                                    )
-                                    LoomText(
-                                        text = if (model.mmprojLocalPath != null) {
-                                            "${model.mmprojDisplayName ?: "mmproj.gguf"} · ${TelemetryHelper.formatBytes(model.mmprojFileSizeBytes)}"
-                                        } else {
-                                            "No audio mmproj attached"
-                                        },
-                                        style = LoomTheme.typography.labelSmall,
-                                        color = if (model.mmprojLocalPath != null) {
-                                            LoomTheme.colors.primary
-                                        } else {
-                                            LoomTheme.colors.onSurfaceVariant
-                                        },
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            LoomOutlinedButton(
-                                onClick = onAttachMmproj,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("attach_mmproj_button_${model.id}"),
-                            ) {
-                                LoomIcon(
-                                    imageVector = LoomIcons.AttachFile,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp),
-                                    tint = LoomTheme.colors.primary,
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                LoomText(
-                                    text = if (model.mmprojLocalPath != null) "Change mmproj" else "Load mmproj",
-                                    style = LoomTheme.typography.labelMedium,
-                                )
-                            }
-                            if (model.mmprojLocalPath != null) {
-                                LoomTextButton(
-                                    onClick = onDetachMmproj,
-                                    modifier = Modifier.testTag("detach_mmproj_button_${model.id}"),
-                                ) {
-                                    LoomText(
-                                        text = "Detach",
-                                        style = LoomTheme.typography.labelMedium,
-                                        color = LoomTheme.colors.error,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if (model.format == ModelFormat.LITERT_LM && model.role == ModelRole.CHAT) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    LoomFilterChip(
-                        selected = model.supportsAudio,
-                        onClick = { onToggleSupportsAudio(!model.supportsAudio) },
-                        leadingIcon = {
-                            LoomIcon(
-                                imageVector = LoomIcons.GraphicEq,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        label = {
-                            LoomText(
-                                text = if (model.supportsAudio) "Audio Input Capable" else "Text Only (Tap to enable Audio)",
-                                style = LoomTheme.typography.labelMedium,
-                            )
-                        },
-                        modifier = Modifier.testTag("toggle_audio_capable_${model.id}"),
-                    )
-                }
             }
 
             if (model.role == ModelRole.CHAT) {

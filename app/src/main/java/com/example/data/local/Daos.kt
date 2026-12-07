@@ -48,20 +48,6 @@ interface ModelDao {
     @Query("UPDATE imported_models SET localPath = :localPath WHERE id = :id")
     suspend fun updateLocalPath(id: Long, localPath: String)
 
-    @Query("UPDATE imported_models SET supportsAudio = :supportsAudio WHERE id = :id")
-    suspend fun updateSupportsAudio(id: Long, supportsAudio: Boolean)
-
-    @Query(
-        "UPDATE imported_models SET mmprojUriString = :uriString, mmprojLocalPath = :localPath, mmprojDisplayName = :displayName, mmprojFileSizeBytes = :fileSizeBytes WHERE id = :id"
-    )
-    suspend fun updateMmproj(
-        id: Long,
-        uriString: String?,
-        localPath: String?,
-        displayName: String?,
-        fileSizeBytes: Long,
-    )
-
     @Query("DELETE FROM imported_models WHERE id = :id")
     suspend fun deleteModelById(id: Long)
 }
@@ -93,9 +79,6 @@ interface ConversationDao {
 
     @Query("DELETE FROM conversations WHERE id = :id")
     suspend fun deleteConversationById(id: Long)
-
-    @Query("SELECT audioPath FROM chat_messages WHERE conversationId = :conversationId AND audioPath IS NOT NULL")
-    suspend fun getAudioPathsForConversation(conversationId: Long): List<String>
 
     @Query("SELECT * FROM chat_messages WHERE conversationId = :conversationId ORDER BY createdAt ASC, id ASC")
     fun observeMessages(conversationId: Long): Flow<List<ChatMessageEntity>>

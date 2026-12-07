@@ -39,7 +39,7 @@ class PocketLmConverters {
         ChatMessageEntity::class,
         LorebookEntryEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(PocketLmConverters::class)
@@ -66,6 +66,76 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `imported_models_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `uriString` TEXT NOT NULL,
+                        `localPath` TEXT,
+                        `format` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `preferredEngine` TEXT NOT NULL,
+                        `preferredBackend` TEXT NOT NULL,
+                        `isActiveForRole` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        `lastUsedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `imported_models_new` (
+                        `id`, `displayName`, `uriString`, `localPath`, `format`, `role`,
+                        `fileSizeBytes`, `preferredEngine`, `preferredBackend`,
+                        `isActiveForRole`, `addedAt`, `lastUsedAt`
+                    )
+                    SELECT
+                        `id`, `displayName`, `uriString`, `localPath`, `format`, `role`,
+                        `fileSizeBytes`, `preferredEngine`, `preferredBackend`,
+                        `isActiveForRole`, `addedAt`, `lastUsedAt`
+                    FROM `imported_models`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `imported_models`")
+                db.execSQL("ALTER TABLE `imported_models_new` RENAME TO `imported_models`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chat_messages_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `conversationId` INTEGER NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        `tokensPerSecond` REAL,
+                        `timeToFirstTokenMs` INTEGER,
+                        `engineLabel` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`conversationId`) REFERENCES `conversations`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `chat_messages_new` (
+                        `id`, `conversationId`, `role`, `content`,
+                        `tokensPerSecond`, `timeToFirstTokenMs`, `engineLabel`, `createdAt`
+                    )
+                    SELECT
+                        `id`, `conversationId`, `role`, `content`,
+                        `tokensPerSecond`, `timeToFirstTokenMs`, `engineLabel`, `createdAt`
+                    FROM `chat_messages`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `chat_messages`")
+                db.execSQL("ALTER TABLE `chat_messages_new` RENAME TO `chat_messages`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_chat_messages_conversationId` ON `chat_messages` (`conversationId`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -73,7 +143,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "pocketlm_db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

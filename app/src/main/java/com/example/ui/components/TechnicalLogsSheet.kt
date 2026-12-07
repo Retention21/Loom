@@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
 fun TechnicalLogsSheet(
     onDismiss: () -> Unit,
 ) {
+    @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val allLogs by TechnicalLogManager.logs.collectAsStateWithLifecycle()
 

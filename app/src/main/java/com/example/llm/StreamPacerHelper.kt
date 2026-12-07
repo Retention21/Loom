@@ -67,7 +67,10 @@ object StreamPacerHelper {
      * word/token display pieces while keeping single-token llama.cpp chunks intact.
      */
     fun splitForSmoothPacing(chunk: String): List<String> {
-        if (chunk.length <= 8) return listOf(chunk)
+        if (chunk.isEmpty()) return emptyList()
+        if (chunk.length <= 8 && !chunk.trimEnd().any { it.isWhitespace() }) {
+            return listOf(chunk)
+        }
         val out = mutableListOf<String>()
         val current = StringBuilder()
         var lastWasSpace = chunk[0].isWhitespace()
@@ -100,15 +103,17 @@ object StreamPacerHelper {
     /**
      * Water-level adaptive delay: when buffered words run low while upstream is still generating,
      * gently stretches the emit interval so newer words fill the buffer without jarring stalls;
-     * eases straight back to [baseIntervalMs] once buffer depth >= 4 or upstream finishes.
+     * when upstream completes, preserves [activeIntervalMs] so buffered text continues streaming
+     * at the exact same pace instead of speeding up or dumping.
      */
     fun computeAdaptiveDelayMs(
         baseIntervalMs: Long,
         queuedUnits: Int,
         upstreamClosed: Boolean,
+        activeIntervalMs: Long = baseIntervalMs,
     ): Long {
         val safeBase = baseIntervalMs.coerceIn(8L, 650L)
-        if (upstreamClosed) return safeBase
+        if (upstreamClosed) return activeIntervalMs.coerceIn(safeBase, 750L)
         val multiplier = when {
             queuedUnits <= 1 -> 2.0
             queuedUnits == 2 -> 1.5
@@ -127,6 +132,7 @@ object StreamPacerHelper {
         upstream: Flow<String>,
         lineDisplayDurationMs: Int,
         requireWordBuffer: Boolean = true,
+        nowMs: () -> Long = System::currentTimeMillis,
     ): Flow<String> {
         if (lineDisplayDurationMs <= 0) {
             return upstream
@@ -151,7 +157,9 @@ object StreamPacerHelper {
                 val localQueue = ArrayDeque<String>()
                 val wordAccumulator = if (requireWordBuffer) WordBufferAccumulator() else null
                 var upstreamClosed = false
+                var hasEmittedAny = false
                 var lastEmitMs = 0L
+                var activeIntervalMs = baseIntervalMs
 
                 fun enqueueChunk(raw: String) {
                     if (wordAccumulator != null) {
@@ -194,17 +202,22 @@ object StreamPacerHelper {
                         }
 
                         while (localQueue.isNotEmpty()) {
-                            if (lastEmitMs != 0L) {
+                            if (hasEmittedAny) {
                                 val targetInterval = if (requireWordBuffer) {
                                     computeAdaptiveDelayMs(
                                         baseIntervalMs = baseIntervalMs,
                                         queuedUnits = localQueue.size,
                                         upstreamClosed = upstreamClosed,
-                                    )
+                                        activeIntervalMs = activeIntervalMs,
+                                    ).also { computed ->
+                                        if (!upstreamClosed) {
+                                            activeIntervalMs = computed
+                                        }
+                                    }
                                 } else {
                                     baseIntervalMs
                                 }
-                                val elapsed = System.currentTimeMillis() - lastEmitMs
+                                val elapsed = nowMs() - lastEmitMs
                                 val waitMs = targetInterval - elapsed
                                 if (waitMs > 0L) {
                                     delay(waitMs)
@@ -212,7 +225,8 @@ object StreamPacerHelper {
                             }
                             val unit = localQueue.removeFirst()
                             emit(unit)
-                            lastEmitMs = System.currentTimeMillis()
+                            hasEmittedAny = true
+                            lastEmitMs = nowMs()
                             refillFromChannelNonBlocking()
                         }
                     }

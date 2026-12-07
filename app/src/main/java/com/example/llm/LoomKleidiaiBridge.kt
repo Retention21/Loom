@@ -25,6 +25,7 @@ object LoomKleidiaiBridge {
     @Synchronized
     fun ensureLoaded(): Boolean {
         if (loaded) return true
+        val isEmulator = runCatching { LiteRtGpuEnvironment.isEmulator() }.getOrDefault(false)
         val res = runCatching {
             // Preload optional companion Vulkan SPIR-V shader bundle (packaged on arm64-v8a)
             // before dlopen'ing libloom_kleidiai_jni.so so its DT_NEEDED entry resolves cleanly.
@@ -44,7 +45,12 @@ object LoomKleidiaiBridge {
             } else {
                 lastDiagnosticError = null
                 val hasKernels = runCatching { nativeHasKleidiai() }.getOrDefault(false)
-                val hasVulkan = runCatching { nativeHasVulkanSupport() }.getOrDefault(false)
+                val hasVulkan = if (isEmulator) {
+                    vulkanSupported = false
+                    false
+                } else {
+                    runCatching { nativeHasVulkanSupport() }.getOrDefault(false)
+                }
                 val sysInfo = runCatching { nativeGetSystemInfo() }.getOrDefault("")
                 TechnicalLogManager.info(
                     category = TechnicalLogCategory.NATIVE,
@@ -108,6 +114,10 @@ object LoomKleidiaiBridge {
     }
 
     fun hasVulkanSupport(): Boolean {
+        if (runCatching { LiteRtGpuEnvironment.isEmulator() }.getOrDefault(false)) {
+            vulkanSupported = false
+            return false
+        }
         if (!ensureLoaded()) return false
         vulkanSupported?.let { return it }
         val supported = runCatching { nativeHasVulkanSupport() }.getOrElse { false }
@@ -122,6 +132,9 @@ object LoomKleidiaiBridge {
     }
 
     fun vulkanDeviceName(): String {
+        if (runCatching { LiteRtGpuEnvironment.isEmulator() }.getOrDefault(false)) {
+            return ""
+        }
         if (!ensureLoaded()) return ""
         return runCatching { nativeGetVulkanDeviceName() }.getOrDefault("")
     }
@@ -244,34 +257,6 @@ object LoomKleidiaiBridge {
     fun supportsThinkingTemplate(): Boolean =
         ensureLoaded() && runCatching { nativeSupportsThinkingTemplate() }.getOrDefault(false)
 
-    fun loadMmproj(mmprojPath: String): Int {
-        if (!ensureLoaded()) return -1
-        return runCatching { nativeLoadMmproj(mmprojPath) }.getOrElse { err ->
-            recordError("nativeLoadMmproj failed: ${err.message}")
-            -1
-        }
-    }
-
-    fun unloadMmproj() {
-        if (!loaded) return
-        runCatching { nativeUnloadMmproj() }
-    }
-
-    fun hasAudioMmproj(): Boolean {
-        if (!loaded) return false
-        return runCatching { nativeHasAudioMmproj() }.getOrDefault(false)
-    }
-
-    fun supportsAudioGen(): Boolean {
-        if (!loaded) return false
-        return runCatching { nativeSupportsAudioGen() }.getOrDefault(false)
-    }
-
-    fun defaultMediaMarker(): String {
-        if (!ensureLoaded()) return "<__media__>"
-        return runCatching { nativeGetDefaultMediaMarker() }.getOrDefault("<__media__>")
-    }
-
     fun systemInfoSummary(): String =
         if (ensureLoaded()) runCatching { nativeGetSystemInfo() }.getOrDefault("") else ""
 
@@ -327,16 +312,6 @@ object LoomKleidiaiBridge {
         nGpuLayers: Int,
     ): Int
 
-    external fun nativeLoadMmproj(path: String): Int
-
-    external fun nativeUnloadMmproj()
-
-    external fun nativeHasAudioMmproj(): Boolean
-
-    external fun nativeSupportsAudioGen(): Boolean
-
-    external fun nativeGetDefaultMediaMarker(): String
-
     external fun nativeGetCurrentKvPos(): Int
 
     external fun nativeRewindKvToPrefix(prefixPos: Int): Boolean
@@ -367,20 +342,6 @@ object LoomKleidiaiBridge {
 
     external fun nativeGenerateStream(
         prompt: String,
-        resetKv: Boolean,
-        temperature: Float,
-        topK: Int,
-        topP: Float,
-        repeatPenalty: Float,
-        maxTokens: Int,
-        nThreads: Int,
-        callback: StreamCallback,
-    )
-
-    external fun nativeGenerateMultimodalStream(
-        prompt: String,
-        audioPath: String?,
-        outAudioPath: String?,
         resetKv: Boolean,
         temperature: Float,
         topK: Int,

@@ -556,10 +556,15 @@ class ExampleUnitTest {
         val base = 50L
         val starved = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(base, queuedUnits = 1, upstreamClosed = false)
         val healthy = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(base, queuedUnits = 4, upstreamClosed = false)
-        val draining = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(base, queuedUnits = 1, upstreamClosed = true)
+        val draining = com.example.llm.StreamPacerHelper.computeAdaptiveDelayMs(
+            baseIntervalMs = base,
+            queuedUnits = 1,
+            upstreamClosed = true,
+            activeIntervalMs = 100L,
+        )
         assertTrue(starved > base)
         assertEquals(base, healthy)
-        assertEquals(base, draining)
+        assertEquals(100L, draining)
     }
 
     @Test
@@ -576,6 +581,31 @@ class ExampleUnitTest {
             requireWordBuffer = true,
         ).collect { collected.add(it) }
         assertEquals(listOf("Stream ", "smoothly"), collected)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun streamPacerHelper_preservesPaceAfterUpstreamCompletes() = kotlinx.coroutines.test.runTest {
+        val upstream = kotlinx.coroutines.flow.flow {
+            emit("one two three ")
+            kotlinx.coroutines.delay(10)
+            emit("four")
+        }
+        val collected = mutableListOf<Pair<String, Long>>()
+        com.example.llm.StreamPacerHelper.pace(
+            upstream = upstream,
+            lineDisplayDurationMs = 1000, // baseInterval = 100ms
+            requireWordBuffer = true,
+            nowMs = { testScheduler.currentTime },
+        ).collect { unit ->
+            collected += unit to testScheduler.currentTime
+        }
+        assertEquals("one two three four", collected.joinToString("") { it.first })
+        assertEquals(4, collected.size)
+        val intervals = collected.zipWithNext { a, b -> b.second - a.second }
+        // "one " emits at t=0; with 2 queued words ("two ", "three ") active interval stretches to 150ms.
+        // After upstream closes at t=10 with "four" added, remaining words drain at that exact 150ms pace.
+        assertEquals(listOf(150L, 150L, 150L), intervals)
     }
 
     @Test
@@ -711,5 +741,30 @@ class ExampleUnitTest {
             "CPU",
             com.example.data.model.HardwareBackend.CPU.displayNameForEngine(com.example.data.model.InferenceEngineType.LLAMA_CPP),
         )
+    }
+
+    @Test
+    fun socCapabilityProfile_reportsEmulatorVulkanSkipCleanly() {
+        val emulatorProfile = com.example.llm.SocCapabilityProfile(
+            socLabel = "ranchu",
+            archAbi = "arm64-v8a",
+            supportsDotProd = false,
+            supportsI8mm = false,
+            supportsSve = false,
+            supportsFp16 = false,
+            supportsSme = false,
+            isEmulator = true,
+            cpuProfile = com.example.llm.CpuTopologyHelper.computeBigCoreProfile(listOf(2000000, 2000000)),
+        )
+        val info = emulatorProfile.detailedInfoText(
+            kleidiaiEnabled = true,
+            nativeKleidiaiVerified = false,
+            runtimeActiveKleidiai = null,
+            lastDiagnosticError = null,
+            nativeVulkanCompiled = false,
+            vulkanDeviceName = "",
+        )
+        assertTrue(info.contains("Emulator detected (Vulkan GPU offload skipped; using CPU)"))
+        assertTrue(info.contains("Emulator detected (no OpenCL GPU delegate"))
     }
 }

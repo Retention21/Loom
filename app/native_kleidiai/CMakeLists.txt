@@ -24,8 +24,7 @@ set(GGML_BACKEND_DL OFF CACHE BOOL "" FORCE)
 set(GGML_CPU_ALL_VARIANTS OFF CACHE BOOL "" FORCE)
 set(GGML_LLAMAFILE OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
-set(LLAMA_BUILD_MTMD ON CACHE BOOL "" FORCE)
-set(MTMD_VIDEO OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_MTMD OFF CACHE BOOL "" FORCE)
 
 option(LOOM_ENABLE_VULKAN "Enable ggml-vulkan GPU backend alongside ARM KleidiAI CPU" ON)
 
@@ -101,7 +100,6 @@ target_include_directories(loom_kleidiai_jni PRIVATE
     ${LLAMA_SRC}/include
     ${LLAMA_SRC}/ggml/include
     ${LLAMA_SRC}/ggml/src
-    ${LLAMA_SRC}/tools/mtmd
 )
 
 target_link_options(loom_kleidiai_jni PRIVATE
@@ -111,7 +109,7 @@ target_link_options(loom_kleidiai_jni PRIVATE
     -Wl,--icf=safe
 )
 
-foreach(_loom_sz_tgt IN ITEMS llama llama-common mtmd ggml-vulkan)
+foreach(_loom_sz_tgt IN ITEMS llama llama-common ggml-vulkan)
     if(TARGET ${_loom_sz_tgt})
         target_compile_options(${_loom_sz_tgt} PRIVATE
             -Oz
@@ -124,7 +122,6 @@ endforeach()
 target_link_libraries(loom_kleidiai_jni PRIVATE
     llama
     llama-common
-    mtmd
     android
     log
     $<$<BOOL:${LOOM_VULKAN_ACTIVE}>:z>
