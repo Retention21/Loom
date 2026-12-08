@@ -67,7 +67,7 @@ fun LorebookSheet(
                         text = if (activeLoreModel != null) {
                             "Updater: ${activeLoreModel.displayName}"
                         } else {
-                            "No dedicated Lorebook model assigned"
+                            "Updater: Active Chat model (auto-fallback)"
                         },
                         style = LoomTheme.typography.bodySmall,
                         color = LoomTheme.colors.onSurfaceVariant,
@@ -336,7 +336,7 @@ private fun LorebookRulesTab(
             )
             Spacer(modifier = Modifier.height(4.dp))
             LoomText(
-                text = "Concise rules keep the dedicated small Lorebook model fast and deterministic.",
+                text = "Concise rules keep Lorebook extraction fast whether using a dedicated Lorebook model or active Chat-model fallback.",
                 style = LoomTheme.typography.bodySmall,
                 color = LoomTheme.colors.onSurfaceVariant,
             )

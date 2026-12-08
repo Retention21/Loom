@@ -4,11 +4,16 @@ import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.example.data.local.ImportedModelEntity
+import com.example.data.model.ArchitectureFamily
+import com.example.data.model.FallbackCategory
+import com.example.data.model.FallbackNoticeEvent
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.LoadedArchitectureMetadata
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
+import com.example.data.model.PromptTemplatePreset
 import com.llamatik.core.platform.GenStream
 import com.llamatik.core.platform.LlamaBridge
 import com.llamatik.core.platform.LlamaSession
@@ -44,6 +49,7 @@ class LlamaCppEngineAdapter(
     private val appContext: Context,
     private val onLocalPathStaged: (suspend (Long, String) -> Unit)? = null,
     private val onStatusUpdate: ((String) -> Unit)? = null,
+    private val onFallbackNoticesChanged: ((List<FallbackNoticeEvent>) -> Unit)? = null,
 ) : LlmInferenceEngine {
 
     private data class SessionSnapshot(
@@ -51,6 +57,7 @@ class LlamaCppEngineAdapter(
         val modelId: Long,
         val systemInstruction: String,
         val enableThinkingMode: Boolean,
+        val promptPreset: PromptTemplatePreset,
         val lastFormattedPrompt: String,
         val lastReplyRaw: String,
         val recordedTurns: List<ChatTurn>,
@@ -71,6 +78,10 @@ class LlamaCppEngineAdapter(
     private var loadedContextLength: Int = 2048
     private var useKleidiaiRuntime: Boolean = false
     private var useVulkanRuntime: Boolean = false
+    private var activeResolvedPath: String? = null
+    private var activeLoadedModel: ImportedModelEntity? = null
+    private var _loadedArchitecture: LoadedArchitectureMetadata? = null
+    private val _fallbackNotices = mutableListOf<FallbackNoticeEvent>()
     private val isModelLoaded = AtomicBoolean(false)
     private val isGenerating = AtomicBoolean(false)
     private val lastTurnBenchmark = AtomicReference<EngineTurnBenchmark?>(null)
@@ -85,18 +96,62 @@ class LlamaCppEngineAdapter(
     override var loadedModelId: Long? = null
         private set
 
+    override val loadedArchitecture: LoadedArchitectureMetadata?
+        get() = _loadedArchitecture
+
+    override val fallbackNotices: List<FallbackNoticeEvent>
+        get() = synchronized(_fallbackNotices) { _fallbackNotices.toList() }
+
     override val runtimeDetail: String
-        get() = when {
-            useVulkanRuntime && useKleidiaiRuntime -> "Vulkan + KleidiAI"
-            useVulkanRuntime -> "Vulkan"
-            useKleidiaiRuntime -> "KleidiAI"
-            else -> "NEON"
+        get() {
+            val archPrefix = _loadedArchitecture?.family
+                ?.takeIf { it.isRecurrentOrHybrid }
+                ?.let { "${it.label} · " }
+                .orEmpty()
+            val backendPart = when {
+                useVulkanRuntime && useKleidiaiRuntime -> "Vulkan + KleidiAI"
+                useVulkanRuntime -> "Vulkan"
+                useKleidiaiRuntime -> "KleidiAI"
+                else -> "NEON"
+            }
+            return "$archPrefix$backendPart"
         }
 
     private var loadedModelDisplayName: String = ""
 
+    fun updateLoadedModelTemplatePreset(preset: PromptTemplatePreset) {
+        activeLoadedModel = activeLoadedModel?.copy(promptTemplateOverride = preset)
+        sessionSnapshot = null
+    }
+
+    private fun recordFallbackNotice(event: FallbackNoticeEvent) {
+        val snapshot = synchronized(_fallbackNotices) {
+            val idx = _fallbackNotices.indexOfFirst { it.category == event.category }
+            if (idx >= 0) {
+                _fallbackNotices[idx] = event
+            } else {
+                _fallbackNotices.add(event)
+            }
+            _fallbackNotices.toList()
+        }
+        onFallbackNoticesChanged?.invoke(snapshot)
+    }
+
+    private fun clearFallbackNotices() {
+        synchronized(_fallbackNotices) { _fallbackNotices.clear() }
+        onFallbackNoticesChanged?.invoke(emptyList())
+    }
+
     override fun consumeLastTurnBenchmark(): EngineTurnBenchmark? =
         lastTurnBenchmark.getAndSet(null)
+
+    override fun currentContextOccupancy(): Pair<Int, Int>? {
+        if (!isModelLoaded.get() || !useKleidiaiRuntime) return null
+        val curPos = LoomKleidiaiBridge.getCurrentKvPos()
+        if (curPos < 0) return null
+        val cap = (_loadedArchitecture?.nCtx ?: loadedContextLength).coerceAtLeast(256)
+        return curPos to cap
+    }
 
     override suspend fun loadModel(
         model: ImportedModelEntity,
@@ -110,6 +165,7 @@ class LlamaCppEngineAdapter(
         }
 
         releaseInternal()
+        clearFallbackNotices()
         lastTurnBenchmark.set(null)
         LoomKleidiaiBridge.clearError()
 
@@ -117,6 +173,7 @@ class LlamaCppEngineAdapter(
         var gpuFallbackNotice: String? = null
 
         val effectiveThreads = tuning.cpuThreads.coerceIn(1, 12)
+        val effectivePrefillThreads = tuning.prefillThreads.coerceIn(effectiveThreads, 12)
         val nCtxSafe = contextLength.coerceAtLeast(256)
         val effectiveBatch = tuning.effectiveBatchSize(nCtxSafe)
         val effectiveUbatch = tuning.effectiveUbatchSize(nCtxSafe)
@@ -129,8 +186,8 @@ class LlamaCppEngineAdapter(
         TechnicalLogManager.info(
             category = TechnicalLogCategory.INFERENCE,
             tag = "llama.cpp",
-            message = "Loading ${model.displayName} (backend=${model.preferredBackend.name}, ngl=${if (wantsVulkan) tuning.vulkanGpuLayers else 0}, nCtx=$nCtxSafe, batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label}, threads=$effectiveThreads, halfKv=${tuning.halfKvCache}, kleidiai=${tuning.enableKleidiai})",
-            details = "Format=${model.format.label}, Size=${TelemetryHelper.formatBytes(model.fileSizeBytes)}",
+            message = "Loading ${model.displayName} (backend=${model.preferredBackend.name}, ngl=${if (wantsVulkan) tuning.vulkanGpuLayers else 0}, nCtx=$nCtxSafe, batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label}, dec=$effectiveThreads, prefill=$effectivePrefillThreads, halfKv=${tuning.halfKvCache}, kleidiai=${tuning.enableKleidiai})",
+            details = "Format=${model.format.label}, Size=${TelemetryHelper.formatBytes(model.fileSizeBytes)}, Preset=${model.promptTemplateOverride.label}",
         )
 
         var resolvedPath = resolveGgufReadablePath(model)
@@ -151,6 +208,13 @@ class LlamaCppEngineAdapter(
             if (!bridgeLoaded) {
                 kleidiaiFailureNotice = LoomKleidiaiBridge.lastDiagnosticError
                     ?: "Native KleidiAI/Vulkan library unavailable on this ABI"
+                recordFallbackNotice(
+                    FallbackNoticeEvent(
+                        category = FallbackCategory.KERNEL,
+                        title = "KleidiAI -> Legacy NEON",
+                        detail = kleidiaiFailureNotice,
+                    )
+                )
                 TechnicalLogManager.warn(
                     category = TechnicalLogCategory.NATIVE,
                     tag = "KleidiAI",
@@ -163,9 +227,16 @@ class LlamaCppEngineAdapter(
                     val notice = if (isEmulator) {
                         "Android Emulator detected (no GPU render node); running GGUF on llama.cpp CPU."
                     } else {
-                        "Vulkan native backend is not bundled in this libloom_kleidiai_jni.so build yet; running on ARM KleidiAI CPU."
+                        "Vulkan native backend unavailable on this device; running on ARM KleidiAI CPU."
                     }
                     gpuFallbackNotice = notice
+                    recordFallbackNotice(
+                        FallbackNoticeEvent(
+                            category = FallbackCategory.BACKEND,
+                            title = "Vulkan -> KleidiAI CPU",
+                            detail = notice,
+                        )
+                    )
                     TechnicalLogManager.warn(
                         category = TechnicalLogCategory.NATIVE,
                         tag = "Vulkan",
@@ -238,6 +309,13 @@ class LlamaCppEngineAdapter(
                         val vulkanErr = LoomKleidiaiBridge.lastDiagnosticError ?: "rc=$rc"
                         val notice = "Vulkan load failed ($vulkanErr); fell back cleanly to ARM KleidiAI CPU."
                         gpuFallbackNotice = notice
+                        recordFallbackNotice(
+                            FallbackNoticeEvent(
+                                category = FallbackCategory.BACKEND,
+                                title = "Vulkan -> KleidiAI CPU",
+                                detail = notice,
+                            )
+                        )
                         TechnicalLogManager.warn(
                             category = TechnicalLogCategory.NATIVE,
                             tag = "Vulkan",
@@ -253,6 +331,12 @@ class LlamaCppEngineAdapter(
                 }
 
                 if (rc == 0) {
+                    LoomKleidiaiBridge.setThreadSchedule(effectiveThreads, effectivePrefillThreads)
+                    val archMeta = LoomKleidiaiBridge.getLoadedArchitectureInfo(model.displayName)
+                    _loadedArchitecture = archMeta
+                    activeLoadedModel = model
+                    activeResolvedPath = resolvedPath
+
                     val vulkanActive = LoomKleidiaiBridge.isVulkanActiveForLoadedModel()
                     useVulkanRuntime = vulkanActive
                     useKleidiaiRuntime = true
@@ -260,11 +344,56 @@ class LlamaCppEngineAdapter(
                     val resolvedBackend = if (vulkanActive) HardwareBackend.GPU else HardwareBackend.CPU
                     onModelInitialized(model.id, contextLength, attachLegacySession = false, backend = resolvedBackend)
 
-                    val kernelNotice = when {
-                        vulkanActive -> gpuFallbackNotice
-                        LoomKleidiaiBridge.hasKleidiaiKernels() -> gpuFallbackNotice
-                        else -> gpuFallbackNotice ?: "Running custom llama.cpp (standard CPU ISA fallback on this ABI)."
+                    if (archMeta?.vulkanFallback == true) {
+                        recordFallbackNotice(
+                            FallbackNoticeEvent(
+                                category = FallbackCategory.BACKEND,
+                                title = "Vulkan -> KleidiAI CPU",
+                                detail = archMeta.fallbackReason.ifBlank {
+                                    "Native Vulkan context creation failed; fell back to ARM KleidiAI CPU."
+                                },
+                            )
+                        )
                     }
+                    if (archMeta?.flaFallback == true) {
+                        recordFallbackNotice(
+                            FallbackNoticeEvent(
+                                category = FallbackCategory.ATTENTION,
+                                title = "Attn -> Standard Kernel",
+                                detail = archMeta.fallbackReason.ifBlank {
+                                    "Flash Linear Attention unavailable or failed on this model; automatically switched to standard attention."
+                                },
+                            )
+                        )
+                    }
+                    if (!LoomKleidiaiBridge.hasKleidiaiKernels()) {
+                        recordFallbackNotice(
+                            FallbackNoticeEvent(
+                                category = FallbackCategory.KERNEL,
+                                title = "KleidiAI -> NEON",
+                                detail = "KleidiAI hardware kernels inactive on this ABI; running standard ARM NEON.",
+                            )
+                        )
+                    }
+
+                    // Probe template status upfront so AUTO template fallback is immediately visible after load
+                    val probeTemplate = PromptTemplateFormatter.format(
+                        preset = model.promptTemplateOverride,
+                        archFamily = archMeta?.family ?: ArchitectureFamily.fromArchAndName("", model.displayName),
+                        hasExplicitGgufTemplate = archMeta?.hasExplicitTemplate ?: false,
+                        templatedFromGguf = if (archMeta?.hasExplicitTemplate == true) "<ok>" else null,
+                        history = emptyList(),
+                        userPrompt = "probe",
+                        systemInstruction = "",
+                        modelDisplayName = model.displayName,
+                        supportsThinkingTemplate = archMeta?.supportsThinking ?: false,
+                        enableThinking = tuning.enableThinkingMode,
+                    )
+                    probeTemplate.fallbackNotice?.let { recordFallbackNotice(it) }
+
+                    val currentNotices = fallbackNotices
+                    val kernelNotice = gpuFallbackNotice
+                        ?: currentNotices.firstOrNull()?.detail
                     val gpuInfo = if (vulkanActive) {
                         "Vulkan (${LoomKleidiaiBridge.vulkanDeviceName().ifBlank { "GPU" }}, ngl=${tuning.vulkanGpuLayers})"
                     } else {
@@ -273,17 +402,26 @@ class LlamaCppEngineAdapter(
                     TechnicalLogManager.info(
                         category = TechnicalLogCategory.NATIVE,
                         tag = if (vulkanActive) "Vulkan" else "KleidiAI",
-                        message = "Model loaded via $gpuInfo (batch=$effectiveBatch, ubatch=$effectiveUbatch, flash=${tuning.flashAttentionMode.label})",
+                        message = "Model loaded via $gpuInfo (arch=${archMeta?.arch?.ifBlank { "?" } ?: "gguf"}, family=${archMeta?.family?.label}, recurrent=${archMeta?.isRecurrent}, hybrid=${archMeta?.isHybrid}, canShift=${archMeta?.canShift}, threads=$effectiveThreads/$effectivePrefillThreads, batch=$effectiveBatch, ubatch=$effectiveUbatch)",
                         details = "Path: $resolvedPath\nKernels: ${LoomKleidiaiBridge.hasKleidiaiKernels()}\nVulkanActive: $vulkanActive\nNotice: $kernelNotice",
                     )
                     return@withContext EngineLoadResult.Success(
                         actualBackend = resolvedBackend,
                         fallbackNotice = kernelNotice,
+                        architecture = archMeta,
+                        fallbackNotices = currentNotices,
                     )
                 }
 
                 val detail = LoomKleidiaiBridge.lastDiagnosticError ?: "rc=$rc"
                 kleidiaiFailureNotice = "Native load fallback to NEON ($detail)"
+                recordFallbackNotice(
+                    FallbackNoticeEvent(
+                        category = FallbackCategory.KERNEL,
+                        title = "KleidiAI -> Legacy NEON",
+                        detail = kleidiaiFailureNotice,
+                    )
+                )
                 TechnicalLogManager.warn(
                     category = TechnicalLogCategory.NATIVE,
                     tag = "KleidiAI",
@@ -308,8 +446,23 @@ class LlamaCppEngineAdapter(
         if (loaded.getOrDefault(false)) {
             useVulkanRuntime = false
             useKleidiaiRuntime = false
+            activeLoadedModel = model
+            activeResolvedPath = resolvedPath
+            _loadedArchitecture = LoadedArchitectureMetadata(
+                modelName = model.displayName,
+                family = ArchitectureFamily.fromArchAndName("", model.displayName),
+            )
             loadedModelDisplayName = model.displayName
             onModelInitialized(model.id, contextLength, attachLegacySession = true, backend = HardwareBackend.CPU)
+            if (!tuning.enableKleidiai) {
+                recordFallbackNotice(
+                    FallbackNoticeEvent(
+                        category = FallbackCategory.KERNEL,
+                        title = "Standard NEON CPU",
+                        detail = "KleidiAI optimization disabled in Advanced Tuning.",
+                    )
+                )
+            }
             TechnicalLogManager.info(
                 category = TechnicalLogCategory.INFERENCE,
                 tag = "llama.cpp",
@@ -319,6 +472,8 @@ class LlamaCppEngineAdapter(
             return@withContext EngineLoadResult.Success(
                 actualBackend = HardwareBackend.CPU,
                 fallbackNotice = kleidiaiFailureNotice ?: gpuFallbackNotice,
+                architecture = _loadedArchitecture,
+                fallbackNotices = fallbackNotices,
             )
         }
 
@@ -523,14 +678,25 @@ class LlamaCppEngineAdapter(
             var generatedCleanly = false
 
             try {
+                if (useKleidiaiRuntime) {
+                    LoomKleidiaiBridge.setThreadSchedule(
+                        decodeThreads = tuning.cpuThreads.coerceIn(1, 12),
+                        prefillThreads = tuning.prefillThreads.coerceIn(tuning.cpuThreads.coerceIn(1, 12), 12),
+                    )
+                }
+
                 val prev = sessionSnapshot
                 val currentModelId = loadedModelId
+                val activePreset = activeLoadedModel?.promptTemplateOverride ?: PromptTemplatePreset.AUTO
+                val archMeta = _loadedArchitecture
+                val isRecurrentOrHybrid = archMeta?.isRecurrent == true || archMeta?.isHybrid == true
                 val replyBudget = tuning.maxGenerateTokens.coerceAtLeast(128)
                 val estDeltaTokens = (effectiveUserPrompt.length / 3) + 32
 
                 var continuationDelta: String? = null
                 var candidateFullTranscript: String? = null
                 var usedIncrementalContinuation = false
+                var formattedForTurn: FormattedPromptResult? = null
 
                 val canReuseSession = tuning.enablePrefixCaching &&
                     (useKleidiaiRuntime || activeSession != null) &&
@@ -539,6 +705,7 @@ class LlamaCppEngineAdapter(
                     currentModelId != null &&
                     prev.conversationId == conversationId &&
                     prev.modelId == currentModelId &&
+                    prev.promptPreset == activePreset &&
                     prev.systemInstruction == effectiveSystemInstruction &&
                     prev.enableThinkingMode == tuning.enableThinkingMode &&
                     history.size == prev.expectedNextHistorySize &&
@@ -546,30 +713,33 @@ class LlamaCppEngineAdapter(
                     (prev.approxTokenCount + estDeltaTokens + replyBudget) < loadedContextLength
 
                 if (canReuseSession && prev != null) {
-                    val fullWithContinuation = formatChatPrompt(
+                    val fullFormatted = formatChatPromptWithTemplate(
                         history = prev.recordedTurns,
                         userPrompt = effectiveUserPrompt,
                         systemInstruction = effectiveSystemInstruction,
                         enableThinking = tuning.enableThinkingMode,
+                        preset = activePreset,
                         capHistory = false,
                     )
                     val delta = LlamaPromptContinuationHelper.extractIncrementalDelta(
                         previousPromptPlusReply = prev.lastFormattedPrompt + prev.lastReplyRaw,
-                        newFullPrompt = fullWithContinuation,
+                        newFullPrompt = fullFormatted.prompt,
                     )
                     if (delta != null) {
                         continuationDelta = delta
-                        candidateFullTranscript = fullWithContinuation
+                        candidateFullTranscript = fullFormatted.prompt
+                        formattedForTurn = fullFormatted
                         usedIncrementalContinuation = true
                     }
                 }
 
+                val freshHistoryLimit = if (isRecurrentOrHybrid) 4 else 8
                 val sentPrompt = if (usedIncrementalContinuation && continuationDelta != null) {
                     TechnicalLogManager.info(
                         category = TechnicalLogCategory.INFERENCE,
                         tag = "llama.cpp",
-                        message = "Static prefix/KV cache hit: incremental delta (${continuationDelta.length} chars)",
-                        details = "Conversation: $conversationId, Runtime: ${if (useKleidiaiRuntime) "KleidiAI" else "NEON"}",
+                        message = "Prefix/state cache hit: incremental delta (${continuationDelta.length} chars)",
+                        details = "Conversation: $conversationId, Family: ${archMeta?.family?.label ?: "Transformer"}",
                     )
                     continuationDelta
                 } else {
@@ -579,79 +749,145 @@ class LlamaCppEngineAdapter(
                         activeSession?.let { runCatching { it.reset() } }
                     }
                     sessionSnapshot = null
-                    val freshHistory = history.takeLast(8)
-                    val freshPrompt = formatChatPrompt(
+                    val freshHistory = history.takeLast(freshHistoryLimit)
+                    val freshFormatted = formatChatPromptWithTemplate(
                         history = freshHistory,
                         userPrompt = effectiveUserPrompt,
                         systemInstruction = effectiveSystemInstruction,
                         enableThinking = tuning.enableThinkingMode,
+                        preset = activePreset,
                         capHistory = false,
                     )
+                    formattedForTurn = freshFormatted
                     TechnicalLogManager.info(
                         category = TechnicalLogCategory.INFERENCE,
                         tag = "llama.cpp",
-                        message = "Starting fresh generation (thinking=${tuning.enableThinkingMode}, historyTurns=${freshHistory.size})",
-                        details = "Prompt Length: ${freshPrompt.length} chars, Runtime: ${if (useKleidiaiRuntime) "KleidiAI" else "NEON"}",
+                        message = "Starting fresh generation (thinking=${tuning.enableThinkingMode}, preset=${freshFormatted.resolvedPreset.label}, historyTurns=${freshHistory.size})",
+                        details = "Prompt Length: ${freshFormatted.prompt.length} chars, Runtime: $runtimeDetail",
                     )
-                    candidateFullTranscript = freshPrompt
-                    freshPrompt
+                    candidateFullTranscript = freshFormatted.prompt
+                    freshFormatted.prompt
+                }
+
+                formattedForTurn?.let { res ->
+                    if (useKleidiaiRuntime) {
+                        LoomKleidiaiBridge.setCustomStops(res.customStops)
+                    }
+                    res.fallbackNotice?.let { recordFallbackNotice(it) }
                 }
 
                 if (useKleidiaiRuntime) {
-                    val kleidiaiCallback = object : LoomKleidiaiBridge.StreamCallback {
-                        override fun onDelta(delta: String) {
-                            if (delta.isNotEmpty()) {
-                                rawReply.append(delta)
-                                tokenChannel.trySend(delta)
+                    fun runNativeStream(promptText: String, resetKvFlag: Boolean) {
+                        val kleidiaiCallback = object : LoomKleidiaiBridge.StreamCallback {
+                            override fun onDelta(delta: String) {
+                                if (delta.isNotEmpty()) {
+                                    rawReply.append(delta)
+                                    tokenChannel.trySend(delta)
+                                }
+                            }
+
+                            override fun onBenchmark(
+                                ttftMs: Long,
+                                decodeCount: Int,
+                                decodeTps: Double,
+                                prefillCount: Int,
+                                prefillTps: Double,
+                            ) {
+                                lastTurnBenchmark.set(
+                                    EngineTurnBenchmark(
+                                        decodeTokensPerSecond = decodeTps,
+                                        timeToFirstTokenMs = ttftMs,
+                                        decodeTokenCount = decodeCount,
+                                        prefillTokensPerSecond = prefillTps,
+                                        prefillTokenCount = prefillCount,
+                                    )
+                                )
+                                TechnicalLogManager.info(
+                                    category = TechnicalLogCategory.INFERENCE,
+                                    tag = "llama.cpp",
+                                    message = "Turn benchmark: decode=%.1f tok/s (%d toks), TTFT=%d ms, prefill=%.1f tok/s (%d toks)"
+                                        .format(Locale.ROOT, decodeTps, decodeCount, ttftMs, prefillTps, prefillCount),
+                                )
+                            }
+
+                            override fun onComplete() {
+                                generatedCleanly = true
+                            }
+
+                            override fun onError(message: String) {
+                                errorRef.compareAndSet(null, message)
                             }
                         }
 
-                        override fun onBenchmark(
-                            ttftMs: Long,
-                            decodeCount: Int,
-                            decodeTps: Double,
-                            prefillCount: Int,
-                            prefillTps: Double,
-                        ) {
-                            lastTurnBenchmark.set(
-                                EngineTurnBenchmark(
-                                    decodeTokensPerSecond = decodeTps,
-                                    timeToFirstTokenMs = ttftMs,
-                                    decodeTokenCount = decodeCount,
-                                    prefillTokensPerSecond = prefillTps,
-                                    prefillTokenCount = prefillCount,
-                                )
-                            )
-                            TechnicalLogManager.info(
-                                category = TechnicalLogCategory.INFERENCE,
-                                tag = "llama.cpp",
-                                message = "Turn benchmark: decode=%.1f tok/s (%d toks), TTFT=%d ms, prefill=%.1f tok/s (%d toks)"
-                                    .format(Locale.ROOT, decodeTps, decodeCount, ttftMs, prefillTps, prefillCount),
-                            )
-                        }
-
-                        override fun onComplete() {
-                            generatedCleanly = true
-                            tokenChannel.close()
-                        }
-
-                        override fun onError(message: String) {
-                            errorRef.compareAndSet(null, message)
-                            tokenChannel.close()
-                        }
+                        LoomKleidiaiBridge.nativeGenerateStream(
+                            prompt = promptText,
+                            resetKv = resetKvFlag,
+                            temperature = tuning.temperature,
+                            topK = tuning.topK.coerceAtLeast(1),
+                            topP = tuning.topP.coerceIn(0.05f, 1.0f),
+                            repeatPenalty = tuning.repetitionPenalty.coerceIn(1.0f, 2.0f),
+                            maxTokens = tuning.maxGenerateTokens.coerceAtLeast(32),
+                            nThreads = tuning.cpuThreads.coerceIn(1, 12),
+                            callback = kleidiaiCallback,
+                        )
                     }
 
-                    LoomKleidiaiBridge.nativeGenerateStream(
-                        prompt = sentPrompt,
-                        resetKv = !usedIncrementalContinuation,
-                        temperature = tuning.temperature,
-                        topK = tuning.topK.coerceAtLeast(1),
-                        topP = tuning.topP.coerceIn(0.05f, 1.0f),
-                        repeatPenalty = tuning.repetitionPenalty.coerceIn(1.0f, 2.0f),
-                        maxTokens = tuning.maxGenerateTokens.coerceAtLeast(32),
-                        nThreads = tuning.cpuThreads.coerceIn(1, 12),
-                        callback = kleidiaiCallback,
-                    )
+                    runNativeStream(sentPrompt, !usedIncrementalContinuation)
+
+                    val firstError = errorRef.get()
+                    val canRetryVulkanOnCpu = !generatedCleanly &&
+                        firstError != null &&
+                        !firstError.startsWith("LOOM_CONTEXT_LIMIT_NON_SHIFTABLE:") &&
+                        rawReply.isEmpty() &&
+                        useVulkanRuntime &&
+                        activeResolvedPath != null
+
+                    if (canRetryVulkanOnCpu) {
+                        val path = activeResolvedPath!!
+                        TechnicalLogManager.warn(
+                            category = TechnicalLogCategory.NATIVE,
+                            tag = "Vulkan",
+                            message = "Vulkan decode failed ($firstError); automatically falling back to ARM KleidiAI CPU",
+                        )
+                        runCatching { LoomKleidiaiBridge.nativeRelease() }
+                        val flashInt = when (tuning.flashAttentionMode) {
+                            com.example.data.model.FlashAttentionMode.AUTO -> 0
+                            com.example.data.model.FlashAttentionMode.ENABLED -> 1
+                            com.example.data.model.FlashAttentionMode.DISABLED -> 2
+                        }
+                        val cpuRc = attemptNativeLoad(
+                            path = path,
+                            nCtx = loadedContextLength,
+                            nThreads = tuning.cpuThreads.coerceIn(1, 12),
+                            useMmap = tuning.useMmap,
+                            halfKvCache = tuning.halfKvCache,
+                            nBatch = tuning.effectiveBatchSize(loadedContextLength),
+                            nUbatch = tuning.effectiveUbatchSize(loadedContextLength),
+                            flashAttnMode = flashInt,
+                            gpuLayers = 0,
+                        )
+                        if (cpuRc == 0) {
+                            LoomKleidiaiBridge.setThreadSchedule(
+                                tuning.cpuThreads.coerceIn(1, 12),
+                                tuning.prefillThreads.coerceIn(tuning.cpuThreads.coerceIn(1, 12), 12),
+                            )
+                            formattedForTurn?.let { LoomKleidiaiBridge.setCustomStops(it.customStops) }
+                            _loadedArchitecture = LoomKleidiaiBridge.getLoadedArchitectureInfo(loadedModelDisplayName)
+                            useVulkanRuntime = false
+                            activeBackend = HardwareBackend.CPU
+                            recordFallbackNotice(
+                                FallbackNoticeEvent(
+                                    category = FallbackCategory.BACKEND,
+                                    title = "Vulkan -> KleidiAI CPU",
+                                    detail = "GPU inference error ($firstError); automatically switched to KleidiAI CPU.",
+                                )
+                            )
+                            errorRef.set(null)
+                            val fallbackPrompt = candidateFullTranscript ?: sentPrompt
+                            runNativeStream(fallbackPrompt, true)
+                        }
+                    }
+                    tokenChannel.close()
                 } else {
                     applyLegacyBridgeParams(
                         contextLength = loadedContextLength,
@@ -689,6 +925,12 @@ class LlamaCppEngineAdapter(
                 }
 
                 val replyText = rawReply.toString()
+                if (useKleidiaiRuntime) {
+                    val freshPos = LoomKleidiaiBridge.getCurrentKvPos()
+                    if (freshPos >= 0) {
+                        _loadedArchitecture = _loadedArchitecture?.copy(curPos = freshPos)
+                    }
+                }
                 if (generatedCleanly &&
                     errorRef.get().isNullOrBlank() &&
                     replyText.isNotEmpty() &&
@@ -699,7 +941,7 @@ class LlamaCppEngineAdapter(
                     val baseTurns = if (usedIncrementalContinuation && prev != null) {
                         prev.recordedTurns
                     } else {
-                        history.takeLast(8)
+                        history.takeLast(freshHistoryLimit)
                     }
                     val baseTokens = if (usedIncrementalContinuation && prev != null) {
                         prev.approxTokenCount
@@ -711,6 +953,7 @@ class LlamaCppEngineAdapter(
                         modelId = currentModelId,
                         systemInstruction = effectiveSystemInstruction,
                         enableThinkingMode = tuning.enableThinkingMode,
+                        promptPreset = activePreset,
                         lastFormattedPrompt = candidateFullTranscript,
                         lastReplyRaw = replyText,
                         recordedTurns = baseTurns +
@@ -739,6 +982,11 @@ class LlamaCppEngineAdapter(
             }
             generationJob.join()
             errorRef.get()?.takeIf { it.isNotBlank() }?.let { err ->
+                if (err.startsWith("LOOM_CONTEXT_LIMIT_NON_SHIFTABLE:")) {
+                    throw NonShiftableContextOverflowException(
+                        err.removePrefix("LOOM_CONTEXT_LIMIT_NON_SHIFTABLE:").trim()
+                    )
+                }
                 throw IllegalStateException(err)
             }
         } catch (ce: CancellationException) {
@@ -774,16 +1022,24 @@ class LlamaCppEngineAdapter(
         val output = StringBuilder()
         val errorRef = AtomicReference<String?>(null)
 
-        val formattedPrompt = formatChatPrompt(
+        val activePreset = activeLoadedModel?.promptTemplateOverride ?: PromptTemplatePreset.AUTO
+        val formatted = formatChatPromptWithTemplate(
             history = emptyList(),
             userPrompt = prompt,
             systemInstruction = buildEffectiveSystemInstruction(systemInstruction, enableThinkingMode = false),
             enableThinking = false,
+            preset = activePreset,
             capHistory = false,
         )
+        val formattedPrompt = formatted.prompt
 
         try {
             if (useKleidiaiRuntime) {
+                LoomKleidiaiBridge.setThreadSchedule(
+                    decodeThreads = tuning.cpuThreads.coerceIn(1, 12),
+                    prefillThreads = tuning.prefillThreads.coerceIn(tuning.cpuThreads.coerceIn(1, 12), 12),
+                )
+                LoomKleidiaiBridge.setCustomStops(formatted.customStops)
                 LoomKleidiaiBridge.nativeResetKv()
                 LoomKleidiaiBridge.nativeGenerateStream(
                     prompt = formattedPrompt,
@@ -844,7 +1100,9 @@ class LlamaCppEngineAdapter(
             errorRef.get()?.takeIf { it.isNotBlank() }?.let { err ->
                 if (output.isEmpty()) throw IllegalStateException(err)
             }
-            ThoughtParser.stripThinkingTags(output.toString())
+            val rawOut = output.toString()
+            ThoughtParser.stripThinkingTags(rawOut)
+                .ifBlank { ThoughtParser.recoverVisibleFromExhaustedThinking(rawOut).orEmpty() }
         } finally {
             runCatching { boost.close() }
             isGenerating.set(false)
@@ -889,13 +1147,14 @@ class LlamaCppEngineAdapter(
         )
     }
 
-    private fun formatChatPrompt(
+    private fun formatChatPromptWithTemplate(
         history: List<ChatTurn>,
         userPrompt: String,
         systemInstruction: String,
         enableThinking: Boolean,
+        preset: PromptTemplatePreset,
         capHistory: Boolean = true,
-    ): String {
+    ): FormattedPromptResult {
         val turnsToUse = if (capHistory) history.takeLast(8) else history
         val pairs = buildList {
             if (systemInstruction.isNotBlank()) {
@@ -912,7 +1171,12 @@ class LlamaCppEngineAdapter(
             add("user" to userPrompt)
         }
 
-        val templated = if (useKleidiaiRuntime) {
+        val shouldQueryNativeTemplate = preset == PromptTemplatePreset.AUTO ||
+            preset == PromptTemplatePreset.GGUF_EMBEDDED
+
+        val templated = if (!shouldQueryNativeTemplate) {
+            null
+        } else if (useKleidiaiRuntime) {
             runCatching {
                 LoomKleidiaiBridge.nativeFormatChatPrompt(
                     roles = pairs.map { it.first }.toTypedArray(),
@@ -927,38 +1191,28 @@ class LlamaCppEngineAdapter(
             }.getOrNull()
         }
 
-        val rawPrompt = if (!templated.isNullOrBlank()) {
-            templated
-        } else {
-            // Compact ChatML fallback if GGUF lacks an embedded Jinja chat_template
-            buildString {
-                if (systemInstruction.isNotBlank()) {
-                    append("<|im_start|>system\n").append(systemInstruction).append("<|im_end|>\n")
-                }
-                turnsToUse.forEach { turn ->
-                    val role = if (turn.role == MessageRole.USER) "user" else "assistant"
-                    append("<|im_start|>").append(role).append("\n")
-                        .append(turn.content).append("<|im_end|>\n")
-                }
-                append("<|im_start|>user\n").append(userPrompt).append("<|im_end|>\n")
-                append("<|im_start|>assistant\n")
-            }
-        }
-
-        val finalPrompt = NonThinkingPromptEnforcer.enforceNoThinkingPrefill(
-            prompt = rawPrompt,
+        val arch = _loadedArchitecture
+        val supportsThinking = (useKleidiaiRuntime && (arch?.supportsThinking == true || LoomKleidiaiBridge.supportsThinkingTemplate()))
+        val formatted = PromptTemplateFormatter.format(
+            preset = preset,
+            archFamily = arch?.family ?: ArchitectureFamily.fromArchAndName("", loadedModelDisplayName),
+            hasExplicitGgufTemplate = arch?.hasExplicitTemplate ?: (!templated.isNullOrBlank()),
+            templatedFromGguf = templated,
+            history = turnsToUse,
+            userPrompt = userPrompt,
+            systemInstruction = systemInstruction,
             modelDisplayName = loadedModelDisplayName,
-            supportsThinkingTemplate = useKleidiaiRuntime && LoomKleidiaiBridge.supportsThinkingTemplate(),
+            supportsThinkingTemplate = supportsThinking,
             enableThinking = enableThinking,
         )
 
         TechnicalLogManager.debug(
             category = TechnicalLogCategory.INFERENCE,
             tag = "Template",
-            message = "Formatted chat prompt (${finalPrompt.length} chars, embeddedTemplate=${!templated.isNullOrBlank()}, thinkingPrefillEnforced=${finalPrompt != rawPrompt})",
+            message = "Formatted prompt (${formatted.prompt.length} chars, preset=${formatted.resolvedPreset.label}, stops=${formatted.customStops.size})",
         )
 
-        return finalPrompt
+        return formatted
     }
 
     override suspend fun resetConversationCache() {
@@ -969,10 +1223,11 @@ class LlamaCppEngineAdapter(
             } else {
                 runCatching { activeSession?.reset() }
             }
+            _loadedArchitecture = _loadedArchitecture?.copy(curPos = 0)
             TechnicalLogManager.info(
                 category = TechnicalLogCategory.INFERENCE,
                 tag = "llama.cpp",
-                message = "Conversation KV cache reset",
+                message = "Conversation state/KV cache reset",
             )
         }
     }
@@ -1017,6 +1272,9 @@ class LlamaCppEngineAdapter(
         }
         useVulkanRuntime = false
         useKleidiaiRuntime = false
+        activeResolvedPath = null
+        activeLoadedModel = null
+        _loadedArchitecture = null
         runCatching { activePfd?.close() }
         activePfd = null
         isModelLoaded.set(false)

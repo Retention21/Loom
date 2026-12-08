@@ -8,6 +8,7 @@ import androidx.room.Update
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -47,6 +48,9 @@ interface ModelDao {
 
     @Query("UPDATE imported_models SET localPath = :localPath WHERE id = :id")
     suspend fun updateLocalPath(id: Long, localPath: String)
+
+    @Query("UPDATE imported_models SET promptTemplateOverride = :preset WHERE id = :id")
+    suspend fun updatePromptTemplateOverride(id: Long, preset: PromptTemplatePreset)
 
     @Query("DELETE FROM imported_models WHERE id = :id")
     suspend fun deleteModelById(id: Long)

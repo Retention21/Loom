@@ -767,4 +767,141 @@ class ExampleUnitTest {
         assertTrue(info.contains("Emulator detected (Vulkan GPU offload skipped; using CPU)"))
         assertTrue(info.contains("Emulator detected (no OpenCL GPU delegate"))
     }
+
+    @Test
+    fun loadedArchitectureMetadata_parsesNativeKeyValueAndDetectsFamilies() {
+        val rwkvRaw = """
+            arch=rwkv7
+            name=RWKV-7-World-1.5B-Q4_K_M
+            isRecurrent=1
+            isHybrid=0
+            canShift=0
+            hasExplicitTemplate=0
+            supportsThinking=1
+            addBos=0
+            vulkanActive=0
+            kleidiaiActive=1
+            flaFallback=0
+            vulkanFallback=1
+            fallbackReason=Vulkan skipped
+            nCtx=4096
+            curPos=128
+        """.trimIndent()
+        val rwkvMeta = com.example.data.model.LoadedArchitectureMetadata.parseKeyValueString(rwkvRaw)
+        assertEquals(com.example.data.model.ArchitectureFamily.RWKV, rwkvMeta.family)
+        assertTrue(rwkvMeta.isRecurrent)
+        assertFalse(rwkvMeta.isHybrid)
+        assertFalse(rwkvMeta.canShift)
+        assertFalse(rwkvMeta.hasExplicitTemplate)
+        assertTrue(rwkvMeta.kleidiaiActive)
+        assertTrue(rwkvMeta.vulkanFallback)
+        assertEquals(4096, rwkvMeta.nCtx)
+        assertEquals(128, rwkvMeta.curPos)
+
+        val qwen3Next = com.example.data.model.ArchitectureFamily.fromArchAndName(
+            arch = "qwen3next",
+            modelName = "Qwen3-Next-3B",
+            isRecurrent = false,
+            isHybrid = true,
+        )
+        assertEquals(com.example.data.model.ArchitectureFamily.HYBRID_RECURRENT, qwen3Next)
+        assertFalse(qwen3Next.isPureRecurrent)
+
+        val mamba = com.example.data.model.ArchitectureFamily.fromArchAndName(
+            arch = "mamba2",
+            modelName = "Mamba2-1.3B",
+            isRecurrent = true,
+            isHybrid = false,
+        )
+        assertEquals(com.example.data.model.ArchitectureFamily.MAMBA, mamba)
+        assertTrue(mamba.isPureRecurrent)
+    }
+
+    @Test
+    fun promptTemplateFormatter_autoFallbacksToRwkvWorldAndAppliesNoThink() {
+        val formatted = com.example.llm.PromptTemplateFormatter.format(
+            preset = com.example.data.model.PromptTemplatePreset.AUTO,
+            archFamily = com.example.data.model.ArchitectureFamily.RWKV,
+            hasExplicitGgufTemplate = false,
+            templatedFromGguf = null,
+            history = listOf(
+                com.example.llm.ChatTurn(MessageRole.USER, "Hi"),
+                com.example.llm.ChatTurn(MessageRole.ASSISTANT, "Hello!"),
+            ),
+            userPrompt = "Explain 2+2.",
+            systemInstruction = "Be concise.",
+            modelDisplayName = "rwkv7-g1a-1.5b.gguf",
+            supportsThinkingTemplate = true,
+            enableThinking = false,
+        )
+        assertEquals(com.example.data.model.PromptTemplatePreset.RWKV_WORLD, formatted.resolvedPreset)
+        assertTrue(formatted.fallbackNotice != null)
+        assertEquals(com.example.data.model.FallbackCategory.TEMPLATE, formatted.fallbackNotice!!.category)
+        assertTrue(formatted.prompt.contains("User: Explain 2+2.\n\nAssistant: <think>\n</think>\n"))
+        assertTrue(formatted.customStops.contains("\n\nUser:"))
+
+        val chatml = com.example.llm.PromptTemplateFormatter.format(
+            preset = com.example.data.model.PromptTemplatePreset.CHATML,
+            archFamily = com.example.data.model.ArchitectureFamily.MAMBA,
+            hasExplicitGgufTemplate = false,
+            templatedFromGguf = null,
+            history = emptyList(),
+            userPrompt = "Ping",
+            systemInstruction = "Sys",
+            modelDisplayName = "mamba-chat.gguf",
+            supportsThinkingTemplate = true,
+            enableThinking = false,
+        )
+        assertTrue(chatml.prompt.contains("<|im_start|>assistant\n<think>\n</think>\n"))
+        assertTrue(chatml.customStops.contains("<|im_end|>"))
+    }
+
+    @Test
+    fun thoughtParser_recoversVisibleFromExhaustedThinking() {
+        val unclosed = "<think>Step 1 consider X.\n\nStep 2 consider Y.\n\nThe answer is 42 because both match."
+        assertEquals("", com.example.llm.ThoughtParser.stripThinkingTags(unclosed))
+        val recovered = com.example.llm.ThoughtParser.recoverVisibleFromExhaustedThinking(unclosed).orEmpty()
+        assertTrue(recovered.contains("42"))
+        assertFalse(recovered.contains("<think>"))
+    }
+
+    @Test
+    fun dimensity7200ProPreset_setsDualThreadsAndBalanced8GbDefaults() {
+        val profile26 = com.example.llm.CpuTopologyHelper.computeBigCoreProfile(
+            listOf(2000000, 2000000, 2000000, 2000000, 2000000, 2000000, 2800000, 2800000)
+        )
+        assertEquals(2, profile26.bigCoreCount)
+        assertEquals(4, profile26.prefillThreadCount)
+
+        val preset = com.example.data.model.InferenceTuningConfig().withDimensity7200ProPreset()
+        assertEquals(2, preset.cpuThreads)
+        assertEquals(4, preset.prefillThreads)
+        assertEquals(16, preset.vulkanGpuLayers)
+        assertEquals(256, preset.ubatchSize)
+        assertTrue(preset.halfKvCache)
+        assertTrue(preset.enableKleidiai)
+    }
+
+    @Test
+    fun contextRamPredictor_keepsRecurrentStateConstantAcrossContexts() {
+        val ctx2k = com.example.llm.ContextRamPredictor.predict(
+            requestedContext = 2048,
+            halfKvCache = false,
+            activeModelSizeBytes = 1_500L * 1024L * 1024L,
+            totalDeviceRamMb = 8_192L,
+            availableDeviceRamMb = 4_500L,
+            isPureRecurrent = true,
+        )
+        val ctx16k = com.example.llm.ContextRamPredictor.predict(
+            requestedContext = 16384,
+            halfKvCache = false,
+            activeModelSizeBytes = 1_500L * 1024L * 1024L,
+            totalDeviceRamMb = 8_192L,
+            availableDeviceRamMb = 4_500L,
+            isPureRecurrent = true,
+        )
+        assertEquals(ctx2k.kvCacheMb, ctx16k.kvCacheMb)
+        assertTrue(ctx16k.justification.contains("constant across context", ignoreCase = true))
+        assertTrue(ctx16k.justification.contains("Lorebook rollover", ignoreCase = true))
+    }
 }

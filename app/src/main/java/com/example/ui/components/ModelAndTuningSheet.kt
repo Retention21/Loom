@@ -47,8 +47,10 @@ import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.LINE_DISPLAY_DURATION_MAX_MS
 import com.example.data.model.LINE_DISPLAY_DURATION_MIN_MS
+import com.example.data.model.LoadedArchitectureMetadata
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 import com.example.data.model.UI_FONT_SIZE_MAX_SP
 import com.example.data.model.UI_FONT_SIZE_MIN_SP
 import com.example.llm.ActiveModelState
@@ -86,11 +88,13 @@ fun ModelAndTuningSheet(
     onDismiss: () -> Unit,
     onImportModel: (ModelRole) -> Unit,
     onConfigurePreLoad: (ImportedModelEntity, InferenceEngineType, HardwareBackend) -> Unit,
+    onUpdatePromptTemplate: (ImportedModelEntity, PromptTemplatePreset) -> Unit = { _, _ -> },
     onAssignRole: (ImportedModelEntity, ModelRole) -> Unit,
     onLoadChatModel: (ImportedModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
     onDeleteModel: (ImportedModelEntity) -> Unit,
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
+    onApplyDimensityPreset: () -> Unit = {},
     onReloadActiveModel: () -> Unit,
     onClearShaderCache: () -> Unit,
     onRefreshShaderCache: () -> Unit,
@@ -134,6 +138,7 @@ fun ModelAndTuningSheet(
                     importFileName = importFileName,
                     onImportModel = onImportModel,
                     onConfigurePreLoad = onConfigurePreLoad,
+                    onUpdatePromptTemplate = onUpdatePromptTemplate,
                     onAssignRole = onAssignRole,
                     onLoadChatModel = onLoadChatModel,
                     onUnloadModel = onUnloadModel,
@@ -142,6 +147,7 @@ fun ModelAndTuningSheet(
                 1 -> TuningTabContent(
                     tuning = tuning,
                     activeChatModelBytes = activeChatModel?.fileSizeBytes,
+                    loadedArchitecture = modelState.architecture,
                     onUpdateTuning = onUpdateTuning,
                 )
                 else -> AdvancedTabContent(
@@ -149,6 +155,7 @@ fun ModelAndTuningSheet(
                     modelState = modelState,
                     shaderCacheSizeBytes = shaderCacheSizeBytes,
                     onUpdateTuning = onUpdateTuning,
+                    onApplyDimensityPreset = onApplyDimensityPreset,
                     onReloadActiveModel = onReloadActiveModel,
                     onClearShaderCache = onClearShaderCache,
                     onOpenBenchmark = onOpenBenchmark,
@@ -169,6 +176,7 @@ private fun ModelsTabContent(
     importFileName: String,
     onImportModel: (ModelRole) -> Unit,
     onConfigurePreLoad: (ImportedModelEntity, InferenceEngineType, HardwareBackend) -> Unit,
+    onUpdatePromptTemplate: (ImportedModelEntity, PromptTemplatePreset) -> Unit,
     onAssignRole: (ImportedModelEntity, ModelRole) -> Unit,
     onLoadChatModel: (ImportedModelEntity) -> Unit,
     onUnloadModel: () -> Unit,
@@ -263,11 +271,13 @@ private fun ModelsTabContent(
                 ModelConfigCard(
                     model = model,
                     isLoaded = isCurrentlyLoaded,
+                    loadedArchitecture = if (isCurrentlyLoaded) modelState.architecture else null,
                     isBusyLoading = modelState.isLoading,
                     isKleidiaiEnabled = isKleidiaiEnabled,
                     onConfigurePreLoad = { eng, backend ->
                         onConfigurePreLoad(model, eng, backend)
                     },
+                    onUpdatePromptTemplate = { preset -> onUpdatePromptTemplate(model, preset) },
                     onAssignRole = { role -> onAssignRole(model, role) },
                     onLoad = { onLoadChatModel(model) },
                     onUnload = onUnloadModel,
@@ -282,9 +292,11 @@ private fun ModelsTabContent(
 private fun ModelConfigCard(
     model: ImportedModelEntity,
     isLoaded: Boolean,
+    loadedArchitecture: LoadedArchitectureMetadata? = null,
     isBusyLoading: Boolean,
     isKleidiaiEnabled: Boolean,
     onConfigurePreLoad: (InferenceEngineType, HardwareBackend) -> Unit,
+    onUpdatePromptTemplate: (PromptTemplatePreset) -> Unit = {},
     onAssignRole: (ModelRole) -> Unit,
     onLoad: () -> Unit,
     onUnload: () -> Unit,
@@ -316,6 +328,23 @@ private fun ModelConfigCard(
                         style = LoomTheme.typography.labelSmall,
                         color = LoomTheme.colors.onSurfaceVariant,
                     )
+                    if (isLoaded && loadedArchitecture != null) {
+                        val archSummary = buildString {
+                            append(loadedArchitecture.family.label)
+                            if (loadedArchitecture.arch.isNotBlank()) {
+                                append(" (${loadedArchitecture.arch})")
+                            }
+                            append(" · ")
+                            append(if (loadedArchitecture.canShift) "Shiftable KV" else "Recurrent State")
+                        }
+                        LoomText(
+                            text = archSummary,
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 LoomIconButton(onClick = onDelete) {
                     LoomIcon(
@@ -413,6 +442,30 @@ private fun ModelConfigCard(
                 )
             }
 
+            if (model.format == ModelFormat.GGUF) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LoomText(
+                    text = "Template Preset",
+                    style = LoomTheme.typography.labelSmall,
+                    color = LoomTheme.colors.onSurfaceVariant,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                ) {
+                    PromptTemplatePreset.entries.forEach { preset ->
+                        LoomFilterChip(
+                            selected = model.promptTemplateOverride == preset,
+                            onClick = { onUpdatePromptTemplate(preset) },
+                            label = { LoomText(preset.label, style = LoomTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("template_preset_${model.id}_${preset.name.lowercase()}"),
+                        )
+                    }
+                }
+            }
+
             if (model.role == ModelRole.CHAT) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
@@ -458,6 +511,7 @@ private fun ModelConfigCard(
 private fun TuningTabContent(
     tuning: InferenceTuningConfig,
     activeChatModelBytes: Long?,
+    loadedArchitecture: LoadedArchitectureMetadata? = null,
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
 ) {
     val context = LocalContext.current
@@ -465,6 +519,7 @@ private fun TuningTabContent(
     var infoDialog by remember { mutableStateOf<TuningInfoDialogData?>(null) }
 
     val (totalRamMb, availRamMb) = remember { ContextRamPredictor.queryDeviceTotalRamMb(context) }
+    val isPureRecurrent = loadedArchitecture?.family?.isPureRecurrent == true
 
     val selectedEstimate = remember(
         tuning.chatContextLength,
@@ -472,6 +527,7 @@ private fun TuningTabContent(
         activeChatModelBytes,
         totalRamMb,
         availRamMb,
+        isPureRecurrent,
     ) {
         ContextRamPredictor.predict(
             requestedContext = tuning.chatContextLength,
@@ -479,6 +535,7 @@ private fun TuningTabContent(
             activeModelSizeBytes = activeChatModelBytes,
             totalDeviceRamMb = totalRamMb,
             availableDeviceRamMb = availRamMb,
+            isPureRecurrent = isPureRecurrent,
         )
     }
 
@@ -507,10 +564,23 @@ private fun TuningTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                LoomText(
-                    text = "Chat Context: ${tuning.chatContextLength} tokens",
-                    style = LoomTheme.typography.labelLarge,
-                )
+                Column {
+                    LoomText(
+                        text = "Chat Context: ${tuning.chatContextLength} tokens",
+                        style = LoomTheme.typography.labelLarge,
+                    )
+                    if (loadedArchitecture?.family?.isRecurrentOrHybrid == true) {
+                        LoomText(
+                            text = if (isPureRecurrent) {
+                                "${loadedArchitecture.family.label} fixed state · Lorebook rollover on ceiling"
+                            } else {
+                                "${loadedArchitecture.family.label} · Lorebook rollover active"
+                            },
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
+                        )
+                    }
+                }
                 LoomSurface(
                     shape = RoundedCornerShape(10.dp),
                     color = riskColor.copy(alpha = 0.16f),
@@ -548,6 +618,7 @@ private fun TuningTabContent(
                         activeModelSizeBytes = activeChatModelBytes,
                         totalDeviceRamMb = totalRamMb,
                         availableDeviceRamMb = availRamMb,
+                        isPureRecurrent = isPureRecurrent,
                     )
                     val chipRiskColor = when (est.riskLevel) {
                         RamRiskLevel.LIGHT -> RamLightGreen
@@ -926,6 +997,7 @@ private fun AdvancedTabContent(
     modelState: ActiveModelState,
     shaderCacheSizeBytes: Long,
     onUpdateTuning: ((InferenceTuningConfig) -> InferenceTuningConfig) -> Unit,
+    onApplyDimensityPreset: () -> Unit = {},
     onReloadActiveModel: () -> Unit,
     onClearShaderCache: () -> Unit,
     onOpenBenchmark: () -> Unit,
@@ -957,45 +1029,67 @@ private fun AdvancedTabContent(
             color = LoomTheme.colors.surfaceContainerHigh,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    LoomText("SoC Hardware & Optimizations", style = LoomTheme.typography.titleSmall)
-                    LoomText(
-                        text = socProfile.activeOptimizationsSummary(
-                            kleidiaiEnabled = tuning.enableKleidiai,
-                            adaptive120HzEnabled = false,
-                        ),
-                        style = LoomTheme.typography.labelSmall,
-                        color = LoomTheme.colors.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                LoomIconButton(
-                    onClick = {
-                        infoDialog = TuningInfoDialogData(
-                            title = "SoC Hardware & Optimizations",
-                            body = socProfile.detailedInfoText(
-                                kleidiaiEnabled = tuning.enableKleidiai,
-                                nativeKleidiaiVerified = nativeKleidiaiPresent,
-                                runtimeActiveKleidiai = modelState.loadedWithKleidiai,
-                                lastDiagnosticError = LoomKleidiaiBridge.lastDiagnosticError,
-                                adaptive120HzEnabled = false,
-                                androidVulkanVersion = androidVulkanVersion,
-                                nativeVulkanCompiled = nativeVulkanPresent,
-                                vulkanDeviceName = vulkanDeviceName,
-                            ),
-                        )
-                    },
-                    modifier = Modifier.testTag("soc_info_button"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    LoomIcon(
-                        imageVector = LoomIcons.Info,
-                        contentDescription = "Inspect SoC capabilities",
-                        modifier = Modifier.size(18.dp),
+                    Column(modifier = Modifier.weight(1f)) {
+                        LoomText("SoC Hardware & Optimizations", style = LoomTheme.typography.titleSmall)
+                        LoomText(
+                            text = socProfile.activeOptimizationsSummary(
+                                kleidiaiEnabled = tuning.enableKleidiai,
+                                adaptive120HzEnabled = false,
+                            ),
+                            style = LoomTheme.typography.labelSmall,
+                            color = LoomTheme.colors.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    LoomIconButton(
+                        onClick = {
+                            infoDialog = TuningInfoDialogData(
+                                title = "SoC Hardware & Optimizations",
+                                body = socProfile.detailedInfoText(
+                                    kleidiaiEnabled = tuning.enableKleidiai,
+                                    nativeKleidiaiVerified = nativeKleidiaiPresent,
+                                    runtimeActiveKleidiai = modelState.loadedWithKleidiai,
+                                    lastDiagnosticError = LoomKleidiaiBridge.lastDiagnosticError,
+                                    adaptive120HzEnabled = false,
+                                    androidVulkanVersion = androidVulkanVersion,
+                                    nativeVulkanCompiled = nativeVulkanPresent,
+                                    vulkanDeviceName = vulkanDeviceName,
+                                ),
+                            )
+                        },
+                        modifier = Modifier.testTag("soc_info_button"),
+                    ) {
+                        LoomIcon(
+                            imageVector = LoomIcons.Info,
+                            contentDescription = "Inspect SoC capabilities",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                LoomFilledTonalButton(
+                    onClick = onApplyDimensityPreset,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("apply_dimensity_preset_button"),
+                ) {
+                    LoomIcon(LoomIcons.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    LoomText(
+                        text = if (socProfile.isDimensity7200Pro) {
+                            "Apply Dimensity 7200 Pro (8GB) Preset"
+                        } else {
+                            "Apply 2+6 Big-Core (8GB) Balanced Preset"
+                        },
+                        style = LoomTheme.typography.labelMedium,
                     )
                 }
             }
@@ -1070,7 +1164,7 @@ private fun AdvancedTabContent(
             }
         }
 
-        Column {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1078,14 +1172,14 @@ private fun AdvancedTabContent(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LoomText(
-                        text = "CPU Threads: ${tuning.cpuThreads} / ${cpuProfile.totalCores}",
+                        text = "Decode Threads: ${tuning.cpuThreads} · Prefill: ${tuning.prefillThreads}",
                         style = LoomTheme.typography.bodyMedium,
                     )
                     LoomIconButton(
                         onClick = {
                             infoDialog = TuningInfoDialogData(
-                                title = "CPU Threads",
-                                body = "Controls llama.cpp thread count and matches PerformanceHintManager hints. LiteRT-LM runs strictly on GPU OpenCL. Detected ${cpuProfile.bigCoreCount} performance cores.",
+                                title = "Split Decode / Prefill Threads",
+                                body = "Pins token decode to big performance cores (${cpuProfile.bigCoreCount} on this SoC) to avoid LPDDR memory-bus contention, while scaling prompt prefill up to ${tuning.prefillThreads} threads.",
                             )
                         },
                     ) {
@@ -1097,19 +1191,50 @@ private fun AdvancedTabContent(
                     }
                 }
                 LoomFilterChip(
-                    selected = tuning.cpuThreads == cpuProfile.bigCoreCount,
-                    onClick = { onUpdateTuning { it.copy(cpuThreads = cpuProfile.bigCoreCount) } },
-                    label = { LoomText("Big (${cpuProfile.bigCoreCount})", style = LoomTheme.typography.labelMedium) },
+                    selected = tuning.cpuThreads == cpuProfile.bigCoreCount && tuning.prefillThreads == cpuProfile.prefillThreadCount,
+                    onClick = {
+                        onUpdateTuning {
+                            it.copy(
+                                cpuThreads = cpuProfile.bigCoreCount,
+                                prefillThreads = cpuProfile.prefillThreadCount,
+                            )
+                        }
+                    },
+                    label = { LoomText("Big (${cpuProfile.bigCoreCount}/${cpuProfile.prefillThreadCount})", style = LoomTheme.typography.labelMedium) },
                     modifier = Modifier.testTag("match_big_cores_chip"),
                 )
             }
             LoomSlider(
                 value = tuning.cpuThreads.toFloat(),
-                onValueChange = { v -> onUpdateTuning { it.copy(cpuThreads = v.roundToInt()) } },
+                onValueChange = { v ->
+                    val dec = v.roundToInt().coerceIn(1, 8)
+                    onUpdateTuning {
+                        it.copy(
+                            cpuThreads = dec,
+                            prefillThreads = it.prefillThreads.coerceAtLeast(dec),
+                        )
+                    }
+                },
                 valueRange = 1f..8f,
                 steps = 6,
                 modifier = Modifier.testTag("cpu_threads_slider"),
             )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                listOf(2, 4, 6, 8).forEach { pThreads ->
+                    LoomFilterChip(
+                        selected = tuning.prefillThreads == pThreads,
+                        enabled = pThreads >= tuning.cpuThreads,
+                        onClick = { onUpdateTuning { it.copy(prefillThreads = pThreads) } },
+                        label = { LoomText("Prefill ${pThreads}T", style = LoomTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("prefill_threads_chip_$pThreads"),
+                    )
+                }
+            }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -33,6 +33,7 @@ class TuningPreferencesStore(private val context: Context) {
         val CHAT_CONTEXT = intPreferencesKey("chat_context_length")
         val LOREBOOK_CONTEXT = intPreferencesKey("lorebook_context_length")
         val CPU_THREADS = intPreferencesKey("cpu_threads")
+        val PREFILL_THREADS = intPreferencesKey("prefill_threads")
         val ENABLE_KLEIDIAI = booleanPreferencesKey("enable_kleidiai_ndk")
         val VULKAN_GPU_LAYERS = intPreferencesKey("vulkan_gpu_layers")
         val HALF_KV_CACHE = booleanPreferencesKey("half_kv_cache")
@@ -63,6 +64,9 @@ class TuningPreferencesStore(private val context: Context) {
     }
 
     private fun defaultThreads(): Int = CpuTopologyHelper.detectedProfile.bigCoreCount
+    private fun defaultPrefillThreads(): Int = CpuTopologyHelper.detectedProfile.prefillThreadCount
+    private fun defaultVulkanLayers(): Int = SocCapabilityDetector.detectedProfile.recommendedVulkanLayers
+    private fun defaultUbatch(): Int = SocCapabilityDetector.detectedProfile.recommendedUbatchSize
     private fun defaultKleidiai(): Boolean = SocCapabilityDetector.detectedProfile.supportsKleidiaiByDefault
 
     private fun readConfig(prefs: Preferences): InferenceTuningConfig {
@@ -78,13 +82,14 @@ class TuningPreferencesStore(private val context: Context) {
             chatContextLength = prefs[Keys.CHAT_CONTEXT] ?: 2048,
             lorebookContextLength = prefs[Keys.LOREBOOK_CONTEXT] ?: 1024,
             cpuThreads = prefs[Keys.CPU_THREADS] ?: defaultThreads(),
+            prefillThreads = (prefs[Keys.PREFILL_THREADS] ?: defaultPrefillThreads()).coerceIn(1, 12),
             useMmap = true,
             enableKleidiai = prefs[Keys.ENABLE_KLEIDIAI] ?: defaultKleidiai(),
-            vulkanGpuLayers = (prefs[Keys.VULKAN_GPU_LAYERS] ?: 99).coerceIn(1, 999),
+            vulkanGpuLayers = (prefs[Keys.VULKAN_GPU_LAYERS] ?: defaultVulkanLayers()).coerceIn(1, 999),
             halfKvCache = prefs[Keys.HALF_KV_CACHE] ?: false,
             useFp16Activations = prefs[Keys.USE_FP16_ACTIVATIONS] ?: false,
             batchSize = (prefs[Keys.BATCH_SIZE] ?: 512).coerceIn(64, 4096),
-            ubatchSize = (prefs[Keys.UBATCH_SIZE] ?: 512).coerceIn(32, 4096),
+            ubatchSize = (prefs[Keys.UBATCH_SIZE] ?: defaultUbatch()).coerceIn(32, 4096),
             flashAttentionMode = flashAttn,
             enablePrefixCaching = prefs[Keys.ENABLE_PREFIX_CACHING] ?: true,
             temperature = prefs[Keys.TEMPERATURE] ?: 0.7f,
@@ -123,6 +128,7 @@ class TuningPreferencesStore(private val context: Context) {
             prefs[Keys.CHAT_CONTEXT] = updated.chatContextLength
             prefs[Keys.LOREBOOK_CONTEXT] = updated.lorebookContextLength
             prefs[Keys.CPU_THREADS] = updated.cpuThreads
+            prefs[Keys.PREFILL_THREADS] = updated.prefillThreads.coerceIn(1, 12)
             prefs[Keys.ENABLE_KLEIDIAI] = updated.enableKleidiai
             prefs[Keys.VULKAN_GPU_LAYERS] = updated.vulkanGpuLayers.coerceIn(1, 999)
             prefs[Keys.HALF_KV_CACHE] = updated.halfKvCache

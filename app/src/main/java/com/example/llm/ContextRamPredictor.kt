@@ -57,6 +57,7 @@ object ContextRamPredictor {
         activeModelSizeBytes: Long?,
         totalDeviceRamMb: Long,
         availableDeviceRamMb: Long,
+        isPureRecurrent: Boolean = false,
     ): ContextRamEstimate {
         val effectiveTokens = requestedContext.coerceAtLeast(256)
 
@@ -66,15 +67,31 @@ object ContextRamPredictor {
             2200L
         }
 
-        // Scale KV-cache rate gently with model size (1B ~= 0.08 MB/tok, 3-4B ~= 0.16 MB/tok, 7-8B ~= 0.28 MB/tok)
-        val baseKvMbPerToken = when {
-            modelWeightMb < 1400L -> 0.09
-            modelWeightMb < 3200L -> 0.16
-            else -> 0.28
+        val kvCacheMb: Long
+        val effectiveKvMbPerToken: Double
+        val scratchMb: Long
+
+        if (isPureRecurrent) {
+            // Pure recurrent models (RWKV-6/7, Mamba/Mamba-2) allocate constant hidden state matrices
+            // rather than token-growing K/V tensors.
+            kvCacheMb = when {
+                modelWeightMb < 1400L -> 72L
+                modelWeightMb < 3200L -> 128L
+                else -> 192L
+            }
+            effectiveKvMbPerToken = kvCacheMb.toDouble() / effectiveTokens.toDouble()
+            scratchMb = 340L + ((effectiveTokens / 4096.0) * 18.0).roundToLong()
+        } else {
+            // Scale KV-cache rate gently with model size (1B ~= 0.08 MB/tok, 3-4B ~= 0.16 MB/tok, 7-8B ~= 0.28 MB/tok)
+            val baseKvMbPerToken = when {
+                modelWeightMb < 1400L -> 0.09
+                modelWeightMb < 3200L -> 0.16
+                else -> 0.28
+            }
+            effectiveKvMbPerToken = if (halfKvCache) baseKvMbPerToken * 0.52 else baseKvMbPerToken
+            kvCacheMb = (effectiveTokens * effectiveKvMbPerToken).roundToLong().coerceAtLeast(48L)
+            scratchMb = 360L + ((effectiveTokens / 4096.0) * 64.0).roundToLong()
         }
-        val effectiveKvMbPerToken = if (halfKvCache) baseKvMbPerToken * 0.52 else baseKvMbPerToken
-        val kvCacheMb = (effectiveTokens * effectiveKvMbPerToken).roundToLong().coerceAtLeast(48L)
-        val scratchMb = 360L + ((effectiveTokens / 4096.0) * 64.0).roundToLong()
         val totalPredicted = modelWeightMb + kvCacheMb + scratchMb
 
         val totalRatio = totalPredicted.toDouble() / totalDeviceRamMb.coerceAtLeast(2048L).toDouble()
@@ -91,7 +108,11 @@ object ContextRamPredictor {
         } else {
             "typical 3B-4B Q4 model (~${modelWeightMb} MB baseline)"
         }
-        val kvModeNote = if (halfKvCache) "Q8_0 Half-KV ($effectiveTokens tokens)" else "FP16 KV ($effectiveTokens tokens)"
+        val kvModeNote = when {
+            isPureRecurrent -> "Fixed Recurrent WKV/SSM State ($effectiveTokens tok window)"
+            halfKvCache -> "Q8_0 Half-KV ($effectiveTokens tokens)"
+            else -> "FP16 KV ($effectiveTokens tokens)"
+        }
         val riskLabel = when (risk) {
             RamRiskLevel.LIGHT -> "Green (Light) — comfortable margin for background apps"
             RamRiskLevel.MID -> "Orange (Mid) — noticeable RAM pressure under multitasking"
@@ -103,9 +124,16 @@ object ContextRamPredictor {
             appendLine()
             appendLine("Breakdown:")
             appendLine("• Model weights: ~$modelWeightMb MB ($modelNote)")
-            appendLine("• KV Cache ($kvModeNote): ~$kvCacheMb MB (~${String.format("%.2f", effectiveKvMbPerToken)} MB/tok)")
+            if (isPureRecurrent) {
+                appendLine("• State memory ($kvModeNote): ~$kvCacheMb MB (constant across context; uses Lorebook rollover at limit)")
+            } else {
+                appendLine("• KV Cache ($kvModeNote): ~$kvCacheMb MB (~${String.format("%.2f", effectiveKvMbPerToken)} MB/tok)")
+            }
             appendLine("• Compute scratch & app heap: ~$scratchMb MB")
             appendLine()
+            if (totalDeviceRamMb in 6000L..9000L) {
+                append("8 GB Device Target (~4-5 GB free): ")
+            }
             append("Device memory: $availableDeviceRamMb MB free / $totalDeviceRamMb MB total RAM.")
         }
 

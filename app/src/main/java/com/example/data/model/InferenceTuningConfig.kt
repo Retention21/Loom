@@ -25,14 +25,15 @@ data class InferenceTuningConfig(
     val chatContextLength: Int = 2048,
     val lorebookContextLength: Int = 1024,
     val cpuThreads: Int = CpuTopologyHelper.detectedProfile.bigCoreCount,
+    val prefillThreads: Int = CpuTopologyHelper.detectedProfile.prefillThreadCount,
     val useMmap: Boolean = true,
     // Advanced kernel & precision controls
     val enableKleidiai: Boolean = SocCapabilityDetector.detectedProfile.supportsKleidiaiByDefault,
-    val vulkanGpuLayers: Int = 99,
+    val vulkanGpuLayers: Int = SocCapabilityDetector.detectedProfile.recommendedVulkanLayers,
     val halfKvCache: Boolean = false,
     val useFp16Activations: Boolean = false,
     val batchSize: Int = 512,
-    val ubatchSize: Int = 512,
+    val ubatchSize: Int = SocCapabilityDetector.detectedProfile.recommendedUbatchSize,
     val flashAttentionMode: FlashAttentionMode = FlashAttentionMode.AUTO,
     val enablePrefixCaching: Boolean = true,
     // Granular sampling
@@ -86,4 +87,20 @@ data class InferenceTuningConfig(
      */
     fun effectiveContextLength(baseContextLength: Int): Int =
         baseContextLength.coerceAtLeast(256)
+
+    /**
+     * Tunes Loom explicitly for Dimensity 7200 Pro (MT6886: 2x Cortex-A715 + 6x A510, Mali-G610 MC4)
+     * paired with 8 GB unified LPDDR4X (~4-5 GB free RAM under multitasking pressure).
+     */
+    fun withDimensity7200ProPreset(): InferenceTuningConfig = copy(
+        cpuThreads = 2,
+        prefillThreads = 4,
+        vulkanGpuLayers = 16,
+        batchSize = 512,
+        ubatchSize = 256,
+        halfKvCache = true,
+        flashAttentionMode = FlashAttentionMode.AUTO,
+        enableKleidiai = true,
+        enablePrefixCaching = true,
+    )
 }

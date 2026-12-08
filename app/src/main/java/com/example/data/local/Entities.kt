@@ -10,6 +10,8 @@ import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
 
+import com.example.data.model.PromptTemplatePreset
+
 @Entity(tableName = "imported_models")
 data class ImportedModelEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -24,6 +26,7 @@ data class ImportedModelEntity(
     val isActiveForRole: Boolean = false,
     val addedAt: Long = System.currentTimeMillis(),
     val lastUsedAt: Long = 0L,
+    val promptTemplateOverride: PromptTemplatePreset = PromptTemplatePreset.AUTO,
 )
 
 @Entity(tableName = "conversations")

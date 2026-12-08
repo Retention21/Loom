@@ -14,6 +14,8 @@ import com.example.data.local.TuningPreferencesStore
 import com.example.data.model.BenchmarkResult
 import com.example.data.model.BenchmarkRunConfig
 import com.example.data.model.DEFAULT_LOREBOOK_RULES
+import com.example.data.model.FallbackCategory
+import com.example.data.model.FallbackNoticeEvent
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTelemetry
@@ -21,6 +23,7 @@ import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 import com.example.llm.ActiveModelState
 import com.example.llm.BenchmarkProgressState
 import com.example.llm.ChatTurn
@@ -28,6 +31,7 @@ import com.example.llm.EngineLoadResult
 import com.example.llm.InferenceCoordinator
 import com.example.llm.LorebookEngineHelper
 import com.example.llm.ModelStorageHelper
+import com.example.llm.NonShiftableContextOverflowException
 import com.example.llm.StreamPacerHelper
 import com.example.llm.TelemetryHelper
 import com.example.llm.ThoughtParser
@@ -259,6 +263,23 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateModelPromptTemplate(model: ImportedModelEntity, preset: PromptTemplatePreset) {
+        viewModelScope.launch {
+            repository.updatePromptTemplateOverride(model.id, preset)
+            if (modelState.value.loadedModel?.id == model.id) {
+                coordinator.updateLoadedTemplatePreset(preset)
+            }
+            _snackbarEvents.tryEmit("${model.displayName} template set to ${preset.label}.")
+        }
+    }
+
+    fun applyDimensity7200ProPreset() {
+        updateTuning { it.withDimensity7200ProPreset() }
+        _snackbarEvents.tryEmit(
+            "Applied Dimensity 7200 Pro preset (2 decode / 4 prefill threads, 16 Vulkan layers, ubatch 256, Half KV)."
+        )
+    }
+
     fun assignModelRole(model: ImportedModelEntity, role: ModelRole) {
         viewModelScope.launch {
             if (modelState.value.loadedModel?.id == model.id && role != ModelRole.CHAT) {
@@ -429,10 +450,42 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         historyTurns: List<ChatTurn>,
         tuning: InferenceTuningConfig,
     ): String {
+        var effectiveHistoryMessages = historyMessages
+        var effectiveHistoryTurns = historyTurns
+
+        val arch = modelState.value.architecture
+        val isNonShiftable = arch != null && (!arch.canShift || arch.family.isRecurrentOrHybrid)
+        val initialOccupancy = coordinator.getContextOccupancy()
+        if (isNonShiftable && initialOccupancy != null && effectiveHistoryMessages.size >= 4) {
+            val (curPos, nCtx) = initialOccupancy
+            if (nCtx > 0 && curPos.toFloat() / nCtx.toFloat() >= 0.78f) {
+                _uiState.update { it.copy(isUpdatingLorebook = true) }
+                val rolloverRes = coordinator.executeLorebookUpdate(
+                    conversationId = convId,
+                    tuning = tuning,
+                    turnWindow = 4,
+                    keepChatModelUnloadedAfter = false,
+                )
+                _uiState.update { it.copy(isUpdatingLorebook = false) }
+                coordinator.resetActiveConversationCache()
+                val recentMessages = effectiveHistoryMessages.takeLast(4)
+                effectiveHistoryMessages = recentMessages
+                effectiveHistoryTurns = recentMessages.map { ChatTurn(it.role, it.content) }
+                val updatedCount = rolloverRes.getOrNull() ?: 0
+                coordinator.recordFallbackNotice(
+                    FallbackNoticeEvent(
+                        category = FallbackCategory.CONTEXT,
+                        title = "Lorebook Rollover",
+                        detail = "Recurrent context reached $curPos/$nCtx tokens; saved $updatedCount Lorebook fact(s), reset hidden state, and replayed recent turns.",
+                    )
+                )
+            }
+        }
+
         val loreEntries = repository.getEnabledLorebookEntries(convId)
-        val matchedLore = LorebookEngineHelper.buildMatchingLoreContext(
+        var matchedLore = LorebookEngineHelper.buildMatchingLoreContext(
             entries = loreEntries,
-            recentMessages = historyMessages,
+            recentMessages = effectiveHistoryMessages,
             currentUserPrompt = userPrompt,
             tokenBudget = tuning.lorebookTokenBudget,
         )
@@ -450,48 +503,95 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         val visibleStreamingBuffer = StringBuilder()
         var errorMsg: String? = null
 
-        try {
-            val rawStream = coordinator.streamChatReply(
-                history = historyTurns,
-                userPrompt = userPrompt,
-                systemInstruction = tuning.systemPrompt,
-                tuning = tuning,
-                conversationId = convId,
-                loreContext = matchedLore,
-            )
-            val filter = if (tuning.enableThinkingMode) null else com.example.llm.ThoughtStreamFilter()
-            val markdownBuffer = com.example.util.MarkdownStreamHoldBuffer()
-            val streamForPacer = kotlinx.coroutines.flow.flow {
-                rawStream.collect { rawChunk ->
-                    replyBuffer.append(rawChunk)
-                    val preFiltered = if (filter == null) rawChunk else filter.accept(rawChunk)
-                    if (preFiltered.isNotEmpty()) {
-                        val readyMarkdown = markdownBuffer.accept(preFiltered)
-                        if (readyMarkdown.isNotEmpty()) emit(readyMarkdown)
+        for (attempt in 0..1) {
+            var overflowException: NonShiftableContextOverflowException? = null
+            try {
+                val rawStream = coordinator.streamChatReply(
+                    history = effectiveHistoryTurns,
+                    userPrompt = userPrompt,
+                    systemInstruction = tuning.systemPrompt,
+                    tuning = tuning,
+                    conversationId = convId,
+                    loreContext = matchedLore,
+                )
+                val filter = if (tuning.enableThinkingMode) null else com.example.llm.ThoughtStreamFilter()
+                val markdownBuffer = com.example.util.MarkdownStreamHoldBuffer()
+                val streamForPacer = kotlinx.coroutines.flow.flow {
+                    rawStream.collect { rawChunk ->
+                        replyBuffer.append(rawChunk)
+                        val preFiltered = if (filter == null) rawChunk else filter.accept(rawChunk)
+                        if (preFiltered.isNotEmpty()) {
+                            val readyMarkdown = markdownBuffer.accept(preFiltered)
+                            if (readyMarkdown.isNotEmpty()) emit(readyMarkdown)
+                        }
                     }
-                }
-                if (filter != null) {
-                    val tail = filter.flush()
-                    if (tail.isNotEmpty()) {
-                        val readyTail = markdownBuffer.accept(tail)
-                        if (readyTail.isNotEmpty()) emit(readyTail)
+                    if (filter != null) {
+                        val tail = filter.flush()
+                        if (tail.isNotEmpty()) {
+                            val readyTail = markdownBuffer.accept(tail)
+                            if (readyTail.isNotEmpty()) emit(readyTail)
+                        }
                     }
+                    val finalMarkdownTail = markdownBuffer.flush()
+                    if (finalMarkdownTail.isNotEmpty()) emit(finalMarkdownTail)
                 }
-                val finalMarkdownTail = markdownBuffer.flush()
-                if (finalMarkdownTail.isNotEmpty()) emit(finalMarkdownTail)
+                val pacedStream = StreamPacerHelper.pace(
+                    upstream = streamForPacer,
+                    lineDisplayDurationMs = tuning.lineDisplayDurationMs,
+                    requireWordBuffer = true,
+                )
+                pacedStream.collect { visibleChunk ->
+                    visibleStreamingBuffer.append(visibleChunk)
+                    _uiState.update { it.copy(streamingContent = visibleStreamingBuffer.toString()) }
+                }
+                break
+            } catch (_: CancellationException) {
+                break
+            } catch (overflow: NonShiftableContextOverflowException) {
+                overflowException = overflow
+            } catch (e: Exception) {
+                errorMsg = e.message ?: "Inference error."
+                break
             }
-            val pacedStream = StreamPacerHelper.pace(
-                upstream = streamForPacer,
-                lineDisplayDurationMs = tuning.lineDisplayDurationMs,
-                requireWordBuffer = true,
-            )
-            pacedStream.collect { visibleChunk ->
-                visibleStreamingBuffer.append(visibleChunk)
-                _uiState.update { it.copy(streamingContent = visibleStreamingBuffer.toString()) }
+
+            if (overflowException != null) {
+                if (attempt == 0) {
+                    _uiState.update { it.copy(isUpdatingLorebook = true, streamingContent = "") }
+                    val rolloverRes = coordinator.executeLorebookUpdate(
+                        conversationId = convId,
+                        tuning = tuning,
+                        turnWindow = 4,
+                        keepChatModelUnloadedAfter = false,
+                    )
+                    _uiState.update { it.copy(isUpdatingLorebook = false) }
+                    coordinator.resetActiveConversationCache()
+                    val recentMessages = effectiveHistoryMessages.takeLast(2)
+                    effectiveHistoryMessages = recentMessages
+                    effectiveHistoryTurns = recentMessages.map { ChatTurn(it.role, it.content) }
+                    val refreshedLoreEntries = repository.getEnabledLorebookEntries(convId)
+                    matchedLore = LorebookEngineHelper.buildMatchingLoreContext(
+                        entries = refreshedLoreEntries,
+                        recentMessages = effectiveHistoryMessages,
+                        currentUserPrompt = userPrompt,
+                        tokenBudget = tuning.lorebookTokenBudget,
+                    )
+                    val updatedCount = rolloverRes.getOrNull() ?: 0
+                    val updatedMatchLines = if (matchedLore.isBlank()) 0 else matchedLore.lines().size - 1
+                    _uiState.update { it.copy(activeLoreMatchCount = updatedMatchLines.coerceAtLeast(0)) }
+                    replyBuffer.clear()
+                    visibleStreamingBuffer.clear()
+                    coordinator.recordFallbackNotice(
+                        FallbackNoticeEvent(
+                            category = FallbackCategory.CONTEXT,
+                            title = "Lorebook Rollover",
+                            detail = "${overflowException.message ?: "Recurrent context ceiling reached."} Saved $updatedCount Lorebook fact(s), reset hidden state, and replayed recent turns.",
+                        )
+                    )
+                } else {
+                    errorMsg = overflowException.message ?: "Context window full for recurrent model."
+                    break
+                }
             }
-        } catch (_: CancellationException) {
-        } catch (e: Exception) {
-            errorMsg = e.message ?: "Inference error."
         }
 
         if (errorMsg != null) {
@@ -504,11 +604,44 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
         withContext(NonCancellable) {
             try {
                 val rawFinal = replyBuffer.toString().trim()
-                val persistedReply = if (tuning.enableThinkingMode) {
+                var persistedReply = if (tuning.enableThinkingMode) {
                     rawFinal
                 } else {
                     ThoughtParser.stripThinkingTags(rawFinal)
                 }
+
+                if (!tuning.enableThinkingMode && rawFinal.isNotBlank() && persistedReply.isBlank()) {
+                    val recovered = ThoughtParser.recoverVisibleFromExhaustedThinking(rawFinal)
+                    if (!recovered.isNullOrBlank()) {
+                        persistedReply = recovered
+                        coordinator.recordFallbackNotice(
+                            FallbackNoticeEvent(
+                                category = FallbackCategory.THINKING,
+                                title = "Thinking Recovery",
+                                detail = "Model spent output inside <think> with Thinking Mode Off; surfaced final summary. Try RWKV World or ChatML preset if this repeats.",
+                            )
+                        )
+                    } else {
+                        coordinator.recordFallbackNotice(
+                            FallbackNoticeEvent(
+                                category = FallbackCategory.THINKING,
+                                title = "Empty Reply Recovered",
+                                detail = "Model emitted only unclosed <think> tags with no visible reply; try switching Prompt Template or enabling Thinking Mode.",
+                            )
+                        )
+                        _snackbarEvents.tryEmit("Model spent tokens inside unclosed <think> tags. Try switching Prompt Template in Models & Engine.")
+                    }
+                } else if (rawFinal.isBlank() && errorMsg == null) {
+                    coordinator.recordFallbackNotice(
+                        FallbackNoticeEvent(
+                            category = FallbackCategory.THINKING,
+                            title = "0-Char Stop Guard",
+                            detail = "Model stopped immediately before generating tokens. Try selecting RWKV World, ChatML, or Raw preset in Models & Engine.",
+                        )
+                    )
+                    _snackbarEvents.tryEmit("Model returned 0 characters (immediate EOS). Try adjusting Prompt Template in Models & Engine.")
+                }
+
                 persistedReplyText = persistedReply
 
                 if (persistedReply.isNotEmpty()) {
@@ -536,7 +669,7 @@ class PocketLmViewModel(application: Application) : AndroidViewModel(application
                     tuning.lorebookAutoIntervalN > 0 &&
                     updatedConv.turnsSinceLastLoreUpdate >= tuning.lorebookAutoIntervalN)
 
-            if (shouldAutoLore && repository.getActiveModelForRole(ModelRole.LOREBOOK) != null) {
+            if (shouldAutoLore) {
                 runLorebookUpdateInternal(
                     conversationId = convId,
                     keepChatModelUnloadedAfter = false,

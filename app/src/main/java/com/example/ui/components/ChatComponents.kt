@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -57,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.ChatMessageEntity
+import com.example.data.model.FallbackCategory
+import com.example.data.model.FallbackNoticeEvent
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.MessageRole
 import com.example.llm.ActiveModelState
@@ -259,6 +262,17 @@ fun TelemetryStrip(
                         color = LoomTheme.colors.primary,
                     )
                 }
+                modelState.contextOccupancy?.let { (curPos, cap) ->
+                    LoomText(
+                        text = "· $curPos/$cap ctx",
+                        style = LoomTheme.typography.labelSmall,
+                        color = if (cap > 0 && curPos.toFloat() / cap >= 0.78f) {
+                            LoomTheme.colors.error
+                        } else {
+                            LoomTheme.colors.onSurfaceVariant
+                        },
+                    )
+                }
                 modelState.activeBackend?.let { backend ->
                     val detail = modelState.runtimeDetail?.let { " ($it)" }.orEmpty()
                     LoomText(
@@ -325,6 +339,122 @@ fun TelemetryStrip(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun FallbackNoticeBanner(
+    notices: List<FallbackNoticeEvent>,
+    modifier: Modifier = Modifier,
+) {
+    if (notices.isEmpty()) return
+    var showDetailsDialog by remember { mutableStateOf(false) }
+
+    val primary = notices.first()
+    val hasHardwareOrKernelFallback = notices.any {
+        it.category == FallbackCategory.BACKEND ||
+            it.category == FallbackCategory.KERNEL ||
+            it.category == FallbackCategory.ATTENTION
+    }
+    val containerColor = if (hasHardwareOrKernelFallback) {
+        LoomTheme.colors.errorContainer.copy(alpha = 0.78f)
+    } else {
+        LoomTheme.colors.tertiaryContainer.copy(alpha = 0.78f)
+    }
+    val contentColor = if (hasHardwareOrKernelFallback) {
+        LoomTheme.colors.onErrorContainer
+    } else {
+        LoomTheme.colors.onTertiaryContainer
+    }
+
+    LoomSurface(
+        onClick = { showDetailsDialog = true },
+        color = containerColor,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 40.dp)
+            .testTag("fallback_status_pill"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
+                LoomIcon(
+                    imageVector = LoomIcons.Info,
+                    contentDescription = "Active runtime fallback notice",
+                    modifier = Modifier.size(16.dp),
+                    tint = contentColor,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                val summaryText = if (notices.size == 1) {
+                    "Fallback: ${primary.title}"
+                } else {
+                    "Fallback (${notices.size}): ${notices.joinToString(" · ") { it.category.shortLabel }}"
+                }
+                LoomText(
+                    text = summaryText,
+                    style = LoomTheme.typography.labelMedium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            LoomText(
+                text = "Details",
+                style = LoomTheme.typography.labelSmall,
+                color = contentColor,
+            )
+        }
+    }
+
+    if (showDetailsDialog) {
+        LoomAlertDialog(
+            onDismissRequest = { showDetailsDialog = false },
+            title = { LoomText("Active Fallbacks (${notices.size})", style = LoomTheme.typography.titleLarge) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                ) {
+                    notices.forEach { notice ->
+                        LoomSurface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = LoomTheme.colors.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(10.dp),
+                            ) {
+                                LoomText(
+                                    text = "${notice.category.shortLabel} · ${notice.title}",
+                                    style = LoomTheme.typography.labelLarge,
+                                    color = LoomTheme.colors.primary,
+                                )
+                                LoomText(
+                                    text = notice.detail,
+                                    style = LoomTheme.typography.bodySmall,
+                                    color = LoomTheme.colors.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                LoomTextButton(onClick = { showDetailsDialog = false }) {
+                    LoomText("Close", style = LoomTheme.typography.labelLarge)
+                }
+            },
+        )
     }
 }
 

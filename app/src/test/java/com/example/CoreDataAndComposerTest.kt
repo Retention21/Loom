@@ -13,12 +13,16 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.ImportedModelEntity
 import com.example.data.local.PocketLmRepository
 import com.example.data.local.TuningPreferencesStore
+import com.example.data.model.FallbackCategory
+import com.example.data.model.FallbackNoticeEvent
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 import com.example.ui.components.ComposerBar
+import com.example.ui.components.FallbackNoticeBanner
 import com.example.ui.theme.PocketLmTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -108,7 +112,7 @@ class CoreDataAndComposerTest {
     }
 
     @Test
-    fun `migration 1 to 2 to 3 drops legacy audio and mmproj columns cleanly while preserving rows`() {
+    fun `migration 1 to 2 to 3 to 4 drops legacy audio columns and adds template preset column`() {
         val dbName = "migration_test_${System.nanoTime()}.db"
         val dbFile = context.getDatabasePath(dbName)
         tempFiles += dbFile
@@ -207,6 +211,7 @@ class CoreDataAndComposerTest {
 
         AppDatabase.MIGRATION_1_2.migrate(db)
         AppDatabase.MIGRATION_2_3.migrate(db)
+        AppDatabase.MIGRATION_3_4.migrate(db)
 
         db.query("PRAGMA table_info(`imported_models`)").use { cursor ->
             val cols = mutableSetOf<String>()
@@ -220,6 +225,7 @@ class CoreDataAndComposerTest {
             assertFalse(cols.contains("mmprojFileSizeBytes"))
             assertTrue(cols.contains("preferredEngine"))
             assertTrue(cols.contains("lastUsedAt"))
+            assertTrue(cols.contains("promptTemplateOverride"))
         }
 
         db.query("PRAGMA table_info(`chat_messages`)").use { cursor ->
@@ -234,9 +240,10 @@ class CoreDataAndComposerTest {
             assertTrue(cols.contains("content"))
         }
 
-        db.query("SELECT `displayName` FROM `imported_models` WHERE `id` = 1").use { cursor ->
+        db.query("SELECT `displayName`, `promptTemplateOverride` FROM `imported_models` WHERE `id` = 1").use { cursor ->
             assertTrue(cursor.moveToFirst())
             assertEquals("qwen.gguf", cursor.getString(0))
+            assertEquals("AUTO", cursor.getString(1))
         }
         db.query("SELECT `content` FROM `chat_messages` WHERE `id` = 5").use { cursor ->
             assertTrue(cursor.moveToFirst())
@@ -245,13 +252,19 @@ class CoreDataAndComposerTest {
         helper.close()
 
         val roomDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(
+                AppDatabase.MIGRATION_1_2,
+                AppDatabase.MIGRATION_2_3,
+                AppDatabase.MIGRATION_3_4,
+            )
             .allowMainThreadQueries()
             .build()
         runBlocking {
             val msgs = roomDb.conversationDao().getMessagesSnapshot(10L)
             assertEquals(1, msgs.size)
             assertEquals("Hello world", msgs.first().content)
+            val model = roomDb.modelDao().getModelById(1L)
+            assertEquals(PromptTemplatePreset.AUTO, model?.promptTemplateOverride)
         }
         roomDb.close()
     }
@@ -275,5 +288,24 @@ class CoreDataAndComposerTest {
         composeTestRule.onNodeWithTag("chat_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("send_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("composer_lore_update_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun `fallback notice banner displays when active fallback present`() {
+        composeTestRule.setContent {
+            PocketLmTheme {
+                FallbackNoticeBanner(
+                    notices = listOf(
+                        FallbackNoticeEvent(
+                            category = FallbackCategory.BACKEND,
+                            title = "Vulkan -> KleidiAI CPU",
+                            detail = "Vulkan unavailable; running on KleidiAI CPU.",
+                        )
+                    )
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fallback_status_pill").assertIsDisplayed()
     }
 }

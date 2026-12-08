@@ -38,6 +38,7 @@ import com.example.ui.components.ChatMessageList
 import com.example.ui.components.ChatTopBar
 import com.example.ui.components.ComposerBar
 import com.example.ui.components.EmptyChatView
+import com.example.ui.components.FallbackNoticeBanner
 import com.example.ui.components.LoomAlertDialog
 import com.example.ui.components.LoomButton
 import com.example.ui.components.LoomModalDrawer
@@ -203,6 +204,14 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
         ) { bodyModifier ->
             Column(modifier = bodyModifier.then(dismissKeyboardOnTouchModifier).fillMaxSize()) {
                 AnimatedVisibility(
+                    visible = modelState.fallbackNotices.isNotEmpty(),
+                    enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
+                    exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
+                ) {
+                    FallbackNoticeBanner(notices = modelState.fallbackNotices)
+                }
+
+                AnimatedVisibility(
                     visible = tuning.showTelemetryStrip,
                     enter = expandVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(),
                     exit = shrinkVertically(animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(),
@@ -270,11 +279,15 @@ fun ChatScreen(viewModel: PocketLmViewModel) {
             onConfigurePreLoad = { model, engine, backend ->
                 viewModel.configureModelPreLoad(model, engine, backend)
             },
+            onUpdatePromptTemplate = { model, preset ->
+                viewModel.updateModelPromptTemplate(model, preset)
+            },
             onAssignRole = { model, role -> viewModel.assignModelRole(model, role) },
             onLoadChatModel = { model -> viewModel.loadChatModel(model) },
             onUnloadModel = { viewModel.unloadActiveModel() },
             onDeleteModel = { model -> viewModel.deleteModel(model) },
             onUpdateTuning = { transform -> viewModel.updateTuning(transform) },
+            onApplyDimensityPreset = { viewModel.applyDimensity7200ProPreset() },
             onReloadActiveModel = { viewModel.reloadActiveModelIfResident() },
             onClearShaderCache = { viewModel.clearShaderCache() },
             onRefreshShaderCache = { viewModel.refreshShaderCacheSize() },

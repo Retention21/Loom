@@ -5,13 +5,17 @@ import com.example.data.local.ImportedModelEntity
 import com.example.data.local.PocketLmRepository
 import com.example.data.model.BenchmarkResult
 import com.example.data.model.BenchmarkRunConfig
+import com.example.data.model.FallbackCategory
+import com.example.data.model.FallbackNoticeEvent
 import com.example.data.model.FlashAttentionMode
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTelemetry
 import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.LoadedArchitectureMetadata
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,6 +78,9 @@ data class ActiveModelState(
     val loadedBatchSize: Int? = null,
     val loadedUbatchSize: Int? = null,
     val loadedFlashAttention: FlashAttentionMode? = null,
+    val architecture: LoadedArchitectureMetadata? = null,
+    val fallbackNotices: List<FallbackNoticeEvent> = emptyList(),
+    val contextOccupancy: Pair<Int, Int>? = null,
     val isLoading: Boolean = false,
     val loadingStatus: String? = null,
 )
@@ -109,6 +116,15 @@ class InferenceCoordinator(
         },
         onStatusUpdate = { status ->
             _modelState.update { it.copy(loadingStatus = status) }
+        },
+        onFallbackNoticesChanged = { adapterNotices ->
+            _modelState.update { current ->
+                val vmNotices = current.fallbackNotices.filter {
+                    it.category == FallbackCategory.THINKING || it.category == FallbackCategory.CONTEXT
+                }
+                val merged = (adapterNotices + vmNotices).distinctBy { it.category }
+                current.copy(fallbackNotices = merged)
+            }
         },
     )
 
@@ -192,6 +208,9 @@ class InferenceCoordinator(
                 val detail = targetAdapter.runtimeDetail
                 val detailSuffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
                 val label = "${latestModel.preferredEngine.displayName}$detailSuffix · ${result.actualBackend.name}"
+                val resolvedArch = result.architecture ?: targetAdapter.loadedArchitecture
+                val resolvedNotices = (result.fallbackNotices.ifEmpty { targetAdapter.fallbackNotices })
+                    .distinctBy { it.category }
                 _modelState.value = ActiveModelState(
                     loadedModel = latestModel,
                     activeEngineType = latestModel.preferredEngine,
@@ -210,14 +229,20 @@ class InferenceCoordinator(
                     loadedBatchSize = tuning.effectiveBatchSize(effectiveCtx),
                     loadedUbatchSize = tuning.effectiveUbatchSize(effectiveCtx),
                     loadedFlashAttention = tuning.flashAttentionMode,
+                    architecture = resolvedArch,
+                    fallbackNotices = resolvedNotices,
+                    contextOccupancy = targetAdapter.currentContextOccupancy(),
                     isLoading = false,
                 )
                 refreshRamTelemetry(engineLabelOverride = label)
+                val archLog = resolvedArch?.let {
+                    " | Arch=${it.arch} (${it.family.label}, recurrent=${it.isRecurrent}, hybrid=${it.isHybrid}, canShift=${it.canShift})"
+                }.orEmpty()
                 TechnicalLogManager.info(
                     category = TechnicalLogCategory.INFERENCE,
                     tag = "Coordinator",
                     message = "Active model ready: ${latestModel.displayName} on $label",
-                    details = result.fallbackNotice,
+                    details = listOfNotNull(result.fallbackNotice, archLog.takeIf { it.isNotBlank() }).joinToString(""),
                 )
             }
             is EngineLoadResult.Failure -> {
@@ -262,6 +287,31 @@ class InferenceCoordinator(
 
     suspend fun resetActiveConversationCache() {
         activeAdapter?.resetConversationCache()
+        _modelState.update { it.copy(contextOccupancy = activeAdapter?.currentContextOccupancy()) }
+    }
+
+    fun getContextOccupancy(): Pair<Int, Int>? = activeAdapter?.currentContextOccupancy()
+
+    fun updateLoadedTemplatePreset(preset: PromptTemplatePreset) {
+        llamaAdapter.updateLoadedModelTemplatePreset(preset)
+        _modelState.update { state ->
+            state.copy(
+                loadedModel = state.loadedModel?.copy(promptTemplateOverride = preset),
+            )
+        }
+    }
+
+    fun recordFallbackNotice(event: FallbackNoticeEvent) {
+        _modelState.update { current ->
+            val updated = current.fallbackNotices.toMutableList()
+            val existingIdx = updated.indexOfFirst { it.category == event.category }
+            if (existingIdx >= 0) {
+                updated[existingIdx] = event
+            } else {
+                updated.add(event)
+            }
+            current.copy(fallbackNotices = updated)
+        }
     }
 
     suspend fun ensureChatModelLoaded(tuning: InferenceTuningConfig): EngineLoadResult {
@@ -345,6 +395,7 @@ class InferenceCoordinator(
         val benchTuning = baseTuning.copy(
             chatContextLength = config.contextLength,
             cpuThreads = config.cpuThreads,
+            prefillThreads = config.prefillThreads,
             enableKleidiai = config.enableKleidiai,
             vulkanGpuLayers = config.vulkanGpuLayers,
             halfKvCache = config.halfKvCache,
@@ -603,8 +654,19 @@ class InferenceCoordinator(
                 val detail = adapter.runtimeDetail
                 val detailSuffix = if (!detail.isNullOrBlank()) " ($detail)" else ""
                 val updatedLabel = "${adapter.engineType.displayName}$detailSuffix · ${resolvedBackend.name}"
-                if (_modelState.value.activeBackend != resolvedBackend || _modelState.value.runtimeDetail != detail) {
-                    _modelState.update { it.copy(activeBackend = resolvedBackend, runtimeDetail = detail) }
+                val occupancy = adapter.currentContextOccupancy()
+                val adapterNotices = adapter.fallbackNotices
+                _modelState.update { current ->
+                    val vmNotices = current.fallbackNotices.filter {
+                        it.category == FallbackCategory.THINKING || it.category == FallbackCategory.CONTEXT
+                    }
+                    val mergedNotices = (adapterNotices + vmNotices).distinctBy { it.category }
+                    current.copy(
+                        activeBackend = resolvedBackend,
+                        runtimeDetail = detail,
+                        fallbackNotices = mergedNotices,
+                        contextOccupancy = occupancy,
+                    )
                 }
                 val ram = TelemetryHelper.sampleRam(appContext, fastRssOnly = true)
                 _telemetry.update {
@@ -649,9 +711,12 @@ class InferenceCoordinator(
         turnWindow: Int,
         keepChatModelUnloadedAfter: Boolean,
     ): Result<Int> = engineMutex.withLock {
-        val loreModel = repository.getActiveModelForRole(ModelRole.LOREBOOK)
+        val dedicatedLoreModel = repository.getActiveModelForRole(ModelRole.LOREBOOK)
+        val previousChatModel = _modelState.value.loadedModel?.takeIf { it.role == ModelRole.CHAT }
+        val fallbackChatModel = previousChatModel ?: repository.getActiveModelForRole(ModelRole.CHAT)
+        val loreModel = dedicatedLoreModel ?: fallbackChatModel
             ?: return@withLock Result.failure(
-                IllegalStateException("No dedicated Lorebook Model assigned. Assign a small model in Models.")
+                IllegalStateException("No Lorebook or Chat model available to extract Lorebook updates.")
             )
 
         val messages = repository.getMessagesSnapshot(conversationId)
@@ -667,43 +732,80 @@ class InferenceCoordinator(
             turnWindow = turnWindow,
         )
 
-        val previousChatModel = _modelState.value.loadedModel?.takeIf { it.role == ModelRole.CHAT }
+        val reuseLoadedChatModel = dedicatedLoreModel == null &&
+            activeAdapter != null &&
+            previousChatModel?.id == loreModel.id
 
-        _modelState.update {
-            it.copy(
-                isLoading = true,
-                loadingStatus = "Swapping to Lorebook model (${loreModel.displayName})...",
-            )
-        }
-
-        val loadRes = loadModelLocked(
-            model = loreModel,
-            contextLength = tuning.lorebookContextLength,
-            tuning = tuning,
-        )
-        if (loadRes is EngineLoadResult.Failure) {
-            return@withLock Result.failure(IllegalStateException(loadRes.errorMessage))
-        }
-
-        val rawOutput = try {
-            _modelState.update {
-                it.copy(isLoading = true, loadingStatus = "Updating Lorebook...")
+        val rawOutput = if (reuseLoadedChatModel) {
+            try {
+                _modelState.update {
+                    it.copy(
+                        isLoading = true,
+                        loadingStatus = "Extracting Lorebook via active Chat model (${loreModel.displayName})...",
+                    )
+                }
+                activeAdapter?.generateSingleShot(
+                    prompt = extractionPrompt,
+                    systemInstruction = "Follow the Lorebook rules verbatim.",
+                    tuning = tuning,
+                    maxTokens = 220,
+                ).orEmpty()
+            } finally {
+                if (keepChatModelUnloadedAfter) {
+                    unloadActiveModelLocked()
+                } else {
+                    activeAdapter?.resetConversationCache()
+                    _modelState.update {
+                        it.copy(
+                            isLoading = false,
+                            loadingStatus = null,
+                            contextOccupancy = activeAdapter?.currentContextOccupancy(),
+                        )
+                    }
+                }
             }
-            activeAdapter?.generateSingleShot(
-                prompt = extractionPrompt,
-                systemInstruction = "Follow the Lorebook rules verbatim.",
+        } else {
+            val swapLabel = if (dedicatedLoreModel != null) {
+                "Swapping to Lorebook model (${loreModel.displayName})..."
+            } else {
+                "Loading Chat model (${loreModel.displayName}) for Lorebook extraction..."
+            }
+            _modelState.update {
+                it.copy(
+                    isLoading = true,
+                    loadingStatus = swapLabel,
+                )
+            }
+
+            val loadRes = loadModelLocked(
+                model = loreModel,
+                contextLength = if (dedicatedLoreModel != null) tuning.lorebookContextLength else tuning.chatContextLength,
                 tuning = tuning,
-                maxTokens = 220,
-            ).orEmpty()
-        } finally {
-            unloadActiveModelLocked()
+            )
+            if (loadRes is EngineLoadResult.Failure) {
+                return@withLock Result.failure(IllegalStateException(loadRes.errorMessage))
+            }
+
+            try {
+                _modelState.update {
+                    it.copy(isLoading = true, loadingStatus = "Updating Lorebook...")
+                }
+                activeAdapter?.generateSingleShot(
+                    prompt = extractionPrompt,
+                    systemInstruction = "Follow the Lorebook rules verbatim.",
+                    tuning = tuning,
+                    maxTokens = 220,
+                ).orEmpty()
+            } finally {
+                unloadActiveModelLocked()
+            }
         }
 
         val updates = LorebookEngineHelper.parseLorebookUpdates(rawOutput)
         TechnicalLogManager.info(
             category = TechnicalLogCategory.INFERENCE,
             tag = "Lorebook",
-            message = "Lorebook extraction complete: parsed ${updates.size} entries",
+            message = "Lorebook extraction complete (${if (dedicatedLoreModel != null) "dedicated" else "chat-model fallback"}): parsed ${updates.size} entries",
             details = if (updates.isNotEmpty()) updates.joinToString("\n") { "• ${it.title} [${it.keywords}]" } else "No updates emitted",
         )
         for (item in updates) {
@@ -716,7 +818,7 @@ class InferenceCoordinator(
         }
         repository.resetTurnCount(conversationId)
 
-        if (!keepChatModelUnloadedAfter && previousChatModel != null) {
+        if (!reuseLoadedChatModel && !keepChatModelUnloadedAfter && previousChatModel != null) {
             loadModelLocked(
                 model = previousChatModel,
                 contextLength = tuning.chatContextLength,

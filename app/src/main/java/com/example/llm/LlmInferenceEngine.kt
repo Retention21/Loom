@@ -1,9 +1,11 @@
 package com.example.llm
 
 import com.example.data.local.ImportedModelEntity
+import com.example.data.model.FallbackNoticeEvent
 import com.example.data.model.HardwareBackend
 import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
+import com.example.data.model.LoadedArchitectureMetadata
 import com.example.data.model.MessageRole
 import kotlinx.coroutines.flow.Flow
 
@@ -12,10 +14,14 @@ data class ChatTurn(
     val content: String,
 )
 
+class NonShiftableContextOverflowException(message: String) : IllegalStateException(message)
+
 sealed class EngineLoadResult {
     data class Success(
         val actualBackend: HardwareBackend,
         val fallbackNotice: String? = null,
+        val architecture: LoadedArchitectureMetadata? = null,
+        val fallbackNotices: List<FallbackNoticeEvent> = emptyList(),
     ) : EngineLoadResult()
 
     data class Failure(val errorMessage: String) : EngineLoadResult()
@@ -35,6 +41,10 @@ interface LlmInferenceEngine {
     val loadedModelId: Long?
     val runtimeDetail: String?
         get() = null
+    val loadedArchitecture: LoadedArchitectureMetadata?
+        get() = null
+    val fallbackNotices: List<FallbackNoticeEvent>
+        get() = emptyList()
 
     suspend fun loadModel(
         model: ImportedModelEntity,
@@ -59,6 +69,8 @@ interface LlmInferenceEngine {
     ): String
 
     fun consumeLastTurnBenchmark(): EngineTurnBenchmark? = null
+
+    fun currentContextOccupancy(): Pair<Int, Int>? = null
 
     suspend fun resetConversationCache() = Unit
 

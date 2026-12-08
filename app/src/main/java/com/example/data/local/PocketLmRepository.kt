@@ -5,6 +5,7 @@ import com.example.data.model.InferenceEngineType
 import com.example.data.model.InferenceTuningConfig
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 import kotlinx.coroutines.flow.Flow
 import java.io.File
 
@@ -114,6 +115,10 @@ class PocketLmRepository(
 
     suspend fun updateModelLocalPath(modelId: Long, localPath: String) {
         modelDao.updateLocalPath(modelId, localPath)
+    }
+
+    suspend fun updatePromptTemplateOverride(modelId: Long, preset: PromptTemplatePreset) {
+        modelDao.updatePromptTemplateOverride(modelId, preset)
     }
 
     suspend fun deleteModel(model: ImportedModelEntity) {

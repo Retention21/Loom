@@ -50,13 +50,39 @@ int g_n_ctx = 2048;
 int g_n_batch = DEFAULT_BATCH_SIZE;
 int g_n_ubatch = DEFAULT_BATCH_SIZE;
 int g_n_threads = 4;
+int g_n_threads_prefill = 4;
 int g_flash_attn_mode = 0;
 int g_n_gpu_layers = 0;
 bool g_vulkan_active = false;
+bool g_is_recurrent = false;
+bool g_is_hybrid = false;
+bool g_memory_can_shift = true;
+bool g_has_explicit_template = false;
+bool g_fla_fallback_used = false;
+bool g_vulkan_fallback_used = false;
+std::string g_arch_name;
+std::string g_model_meta_name;
+std::string g_load_fallback_reason;
 llama_pos g_cur_pos = 0;
 std::vector<std::string> g_template_stops;
+std::vector<std::string> g_custom_stops;
 std::atomic<bool> g_cancel_requested{false};
 std::atomic<bool> g_backend_initialized{false};
+
+std::string sanitize_single_line(std::string s) {
+    for (char & c : s) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    return s;
+}
+
+std::string query_model_meta_str(const llama_model * model, const char * key) {
+    if (!model || !key) return "";
+    char buf[256] = {0};
+    const int32_t rc = llama_model_meta_val_str(model, key, buf, sizeof(buf));
+    if (rc < 0) return "";
+    return sanitize_single_line(std::string(buf));
+}
 
 bool is_chat_stop_sequence(const std::string & s, const std::vector<std::string> & extra_stops) {
     if (s.empty()) return false;
@@ -84,6 +110,9 @@ bool is_chat_stop_sequence(const std::string & s, const std::vector<std::string>
         if (s == stop) return true;
     }
     for (const auto & stop : extra_stops) {
+        if (!stop.empty() && s == stop) return true;
+    }
+    for (const auto & stop : g_custom_stops) {
         if (!stop.empty() && s == stop) return true;
     }
     return false;
@@ -117,6 +146,9 @@ std::string find_trailing_stop_match(const std::string & tail, const std::vector
         if (ends_with(s)) return s;
     }
     for (const auto & stop : extra_stops) {
+        if (ends_with(stop)) return stop;
+    }
+    for (const auto & stop : g_custom_stops) {
         if (ends_with(stop)) return stop;
     }
     return "";
@@ -153,6 +185,9 @@ bool has_pending_stop_prefix(const std::string & pending, const std::vector<std:
         if (is_suffix_prefix_of(stop)) return true;
     }
     for (const auto & stop : extra_stops) {
+        if (stop.size() >= 3 && is_suffix_prefix_of(stop)) return true;
+    }
+    for (const auto & stop : g_custom_stops) {
         if (stop.size() >= 3 && is_suffix_prefix_of(stop)) return true;
     }
     return false;
@@ -275,6 +310,7 @@ void release_locked() {
     }
     g_chat_templates.reset();
     g_template_stops.clear();
+    g_custom_stops.clear();
     g_batch = common_batch();
     if (g_context) {
         llama_free(g_context);
@@ -287,10 +323,21 @@ void release_locked() {
     g_cur_pos = 0;
     g_n_gpu_layers = 0;
     g_vulkan_active = false;
+    g_is_recurrent = false;
+    g_is_hybrid = false;
+    g_memory_can_shift = true;
+    g_has_explicit_template = false;
+    g_fla_fallback_used = false;
+    g_vulkan_fallback_used = false;
+    g_arch_name.clear();
+    g_model_meta_name.clear();
+    g_load_fallback_reason.clear();
 }
 
 void shift_context_sliding() {
-    if (!g_context || g_cur_pos <= 64) return;
+    if (!g_context || g_cur_pos <= 64 || !g_memory_can_shift || g_is_recurrent || g_is_hybrid) {
+        return;
+    }
     const int n_keep = std::min(64, g_cur_pos / 4);
     const int n_discard = std::max(32, (g_cur_pos - n_keep) / 2);
     llama_memory_seq_rm(llama_get_memory(g_context), 0, n_keep, n_keep + n_discard);
@@ -305,11 +352,17 @@ int decode_tokens_in_batches(const llama_tokens & tokens, bool want_last_logit) 
             return -2;
         }
         const int cur = std::min(static_cast<int>(tokens.size()) - i, step_batch);
-        while (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
-            shift_context_sliding();
-            if (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
-                break;
+        if (g_memory_can_shift && !g_is_recurrent && !g_is_hybrid) {
+            while (g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
+                const llama_pos prev_pos = g_cur_pos;
+                shift_context_sliding();
+                if (g_cur_pos >= prev_pos || g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
+                    break;
+                }
             }
+        } else if (g_is_hybrid && g_cur_pos + cur >= g_n_ctx - OVERFLOW_HEADROOM) {
+            // Hybrid recurrent+attention models cannot middle-shift attention KV safely without desyncing state.
+            return -3;
         }
         g_batch.clear();
         for (int j = 0; j < cur; ++j) {
@@ -381,25 +434,39 @@ int load_model_internal(
 
     const std::string vulkan_desc = query_vulkan_device_description();
     const bool vulkan_ready = !vulkan_desc.empty() && llama_supports_gpu_offload();
-    const int safe_gpu_layers = (vulkan_ready && n_gpu_layers > 0)
+    int safe_gpu_layers = (vulkan_ready && n_gpu_layers > 0)
         ? std::min(n_gpu_layers, 999)
         : 0;
+    bool vulkan_fallback_used = false;
+    bool fla_fallback_used = false;
+    std::vector<std::string> fallback_reasons;
 
-    llama_model_params mparams = llama_model_default_params();
-    mparams.load_mode = use_mmap ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
-    mparams.use_extra_bufts = true;
-    mparams.n_gpu_layers = safe_gpu_layers;
+    auto load_model_attempt = [&](int target_ngl) -> llama_model * {
+        llama_model_params mparams = llama_model_default_params();
+        mparams.load_mode = use_mmap ? LLAMA_LOAD_MODE_AUTO : LLAMA_LOAD_MODE_NONE;
+        mparams.use_extra_bufts = true;
+        mparams.n_gpu_layers = target_ngl;
 
-    // When n_gpu_layers == 0, strictly isolate execution to CPU devices so KleidiAI repacking runs untouched.
-    std::vector<ggml_backend_dev_t> cpu_only_devs;
-    if (safe_gpu_layers == 0) {
-        cpu_only_devs = collect_cpu_only_devices();
-        if (!cpu_only_devs.empty()) {
-            mparams.devices = cpu_only_devs.data();
+        std::vector<ggml_backend_dev_t> cpu_only_devs;
+        if (target_ngl == 0) {
+            cpu_only_devs = collect_cpu_only_devices();
+            if (!cpu_only_devs.empty()) {
+                mparams.devices = cpu_only_devs.data();
+            }
         }
+        return llama_model_load_from_file(model_path.c_str(), mparams);
+    };
+
+    g_model = load_model_attempt(safe_gpu_layers);
+    if (!g_model && safe_gpu_layers > 0) {
+        LOGW("Vulkan model load failed (ngl=%d); retrying on KleidiAI CPU", safe_gpu_layers);
+        vulkan_fallback_used = true;
+        fallback_reasons.push_back("Vulkan load failed -> KleidiAI CPU");
+        safe_gpu_layers = 0;
+        clear_last_error();
+        g_model = load_model_attempt(0);
     }
 
-    g_model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!g_model) {
         LOGE("llama_model_load_from_file failed for %s (ngl=%d)", model_path.c_str(), safe_gpu_layers);
         if (g_last_error.empty()) {
@@ -408,28 +475,77 @@ int load_model_internal(
         return 2;
     }
 
+    const bool is_recurrent = llama_model_is_recurrent(g_model);
+    const bool is_hybrid = llama_model_is_hybrid(g_model);
+    const std::string arch_name = query_model_meta_str(g_model, "general.architecture");
+    const std::string model_meta_name = query_model_meta_str(g_model, "general.name");
+
     const int safe_ctx = std::max(256, n_ctx);
-    const int safe_threads = std::max(1, std::min(12, n_threads));
+    const int safe_decode_threads = std::max(1, std::min(12, n_threads));
+    const int safe_prefill_threads = std::max(safe_decode_threads, std::min(12, g_n_threads_prefill));
     const int safe_batch = std::max(64, std::min(n_batch, safe_ctx));
     const int safe_ubatch = std::max(32, std::min(n_ubatch, safe_batch));
 
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = safe_ctx;
-    cparams.n_batch = safe_batch;
-    cparams.n_ubatch = safe_ubatch;
-    cparams.n_threads = safe_threads;
-    cparams.n_threads_batch = safe_threads;
-    cparams.flash_attn_type = (flash_attn_mode == 1)
+    const bool apply_q8_kv = half_kv_cache && (!is_recurrent || is_hybrid);
+    const enum llama_flash_attn_type requested_fa = (flash_attn_mode == 1)
         ? LLAMA_FLASH_ATTN_TYPE_ENABLED
         : (flash_attn_mode == 2 ? LLAMA_FLASH_ATTN_TYPE_DISABLED : LLAMA_FLASH_ATTN_TYPE_AUTO);
-    if (half_kv_cache) {
-        cparams.type_k = GGML_TYPE_Q8_0;
-        cparams.type_v = GGML_TYPE_Q8_0;
+
+    auto init_context_attempt = [&](enum llama_flash_attn_type fa_type, bool q8_kv) -> llama_context * {
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = safe_ctx;
+        cparams.n_batch = safe_batch;
+        cparams.n_ubatch = safe_ubatch;
+        cparams.n_threads = safe_decode_threads;
+        cparams.n_threads_batch = safe_prefill_threads;
+        cparams.flash_attn_type = fa_type;
+        if (q8_kv && fa_type != LLAMA_FLASH_ATTN_TYPE_DISABLED) {
+            cparams.type_k = GGML_TYPE_Q8_0;
+            cparams.type_v = GGML_TYPE_Q8_0;
+        }
+        return llama_init_from_model(g_model, cparams);
+    };
+
+    g_context = init_context_attempt(requested_fa, apply_q8_kv);
+    int effective_fa_mode = flash_attn_mode;
+
+    if (!g_context && requested_fa != LLAMA_FLASH_ATTN_TYPE_DISABLED) {
+        LOGW("Context init with FA/FLA mode=%d failed (arch=%s); retrying with Flash Attention DISABLED",
+             flash_attn_mode, arch_name.c_str());
+        clear_last_error();
+        g_context = init_context_attempt(LLAMA_FLASH_ATTN_TYPE_DISABLED, false);
+        if (g_context) {
+            fla_fallback_used = true;
+            effective_fa_mode = 2;
+            fallback_reasons.push_back("Flash Linear Attention unsupported -> Standard kernel");
+        }
     }
 
-    g_context = llama_init_from_model(g_model, cparams);
+    if (!g_context && safe_gpu_layers > 0) {
+        LOGW("Context init failed with Vulkan ngl=%d; reloading on KleidiAI CPU", safe_gpu_layers);
+        llama_model_free(g_model);
+        g_model = nullptr;
+        vulkan_fallback_used = true;
+        fallback_reasons.push_back("Vulkan context OOM/error -> KleidiAI CPU");
+        safe_gpu_layers = 0;
+        clear_last_error();
+        g_model = load_model_attempt(0);
+        if (g_model) {
+            g_context = init_context_attempt(requested_fa, apply_q8_kv);
+            if (!g_context && requested_fa != LLAMA_FLASH_ATTN_TYPE_DISABLED) {
+                g_context = init_context_attempt(LLAMA_FLASH_ATTN_TYPE_DISABLED, false);
+                if (g_context) {
+                    fla_fallback_used = true;
+                    effective_fa_mode = 2;
+                    fallback_reasons.push_back("Flash Linear Attention unsupported -> Standard kernel");
+                }
+            }
+        }
+    }
+
     if (!g_context) {
-        LOGE("llama_init_from_model failed (n_ctx=%d, n_batch=%d, n_ubatch=%d, ngl=%d)", safe_ctx, safe_batch, safe_ubatch, safe_gpu_layers);
+        LOGE("llama_init_from_model failed (n_ctx=%d, n_batch=%d, n_ubatch=%d, ngl=%d, arch=%s)",
+             safe_ctx, safe_batch, safe_ubatch, safe_gpu_layers, arch_name.c_str());
         if (g_last_error.empty()) {
             set_last_error("llama_init_from_model returned null (reduce context length or disable Half KV Cache)");
         }
@@ -440,24 +556,43 @@ int load_model_internal(
     g_n_ctx = static_cast<int>(llama_n_ctx(g_context));
     g_n_batch = safe_batch;
     g_n_ubatch = safe_ubatch;
-    g_n_threads = safe_threads;
-    g_flash_attn_mode = flash_attn_mode;
+    g_n_threads = safe_decode_threads;
+    g_n_threads_prefill = safe_prefill_threads;
+    g_flash_attn_mode = effective_fa_mode;
     g_n_gpu_layers = safe_gpu_layers;
     g_vulkan_active = (safe_gpu_layers > 0 && vulkan_ready);
+    g_is_recurrent = is_recurrent;
+    g_is_hybrid = is_hybrid;
+    g_memory_can_shift = (!is_recurrent && !is_hybrid && llama_memory_can_shift(llama_get_memory(g_context)));
+    g_fla_fallback_used = fla_fallback_used;
+    g_vulkan_fallback_used = vulkan_fallback_used;
+    g_arch_name = arch_name;
+    g_model_meta_name = model_meta_name;
+    g_load_fallback_reason.clear();
+    for (size_t i = 0; i < fallback_reasons.size(); ++i) {
+        if (i > 0) g_load_fallback_reason += " | ";
+        g_load_fallback_reason += fallback_reasons[i];
+    }
     g_cur_pos = 0;
     g_batch = common_batch(g_context);
     try {
         g_chat_templates = common_chat_templates_init(g_model, "");
+        g_has_explicit_template = g_chat_templates && common_chat_templates_was_explicit(g_chat_templates.get());
     } catch (const std::exception & e) {
         LOGW("common_chat_templates_init fallback: %s", e.what());
         g_chat_templates.reset();
+        g_has_explicit_template = false;
     } catch (...) {
         g_chat_templates.reset();
+        g_has_explicit_template = false;
     }
     g_cancel_requested.store(false, std::memory_order_release);
 
-    LOGI("Loaded model cleanly: n_ctx=%d n_batch=%d n_ubatch=%d flash_attn=%d threads=%d q8_kv=%d ngl=%d vulkan=%d",
-         g_n_ctx, g_n_batch, g_n_ubatch, g_flash_attn_mode, safe_threads, half_kv_cache ? 1 : 0, g_n_gpu_layers, g_vulkan_active ? 1 : 0);
+    LOGI("Loaded model cleanly: arch=%s recurrent=%d hybrid=%d can_shift=%d n_ctx=%d n_batch=%d n_ubatch=%d fa=%d thr=%d/%d ngl=%d vulkan=%d fallback=%s",
+         g_arch_name.c_str(), g_is_recurrent ? 1 : 0, g_is_hybrid ? 1 : 0, g_memory_can_shift ? 1 : 0,
+         g_n_ctx, g_n_batch, g_n_ubatch, g_flash_attn_mode, safe_decode_threads, safe_prefill_threads,
+         g_n_gpu_layers, g_vulkan_active ? 1 : 0,
+         g_load_fallback_reason.empty() ? "none" : g_load_fallback_reason.c_str());
     return 0;
 }
 
@@ -704,6 +839,86 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeLoadModelVulkanEx(
     }
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeGetLoadedArchitectureInfo(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_model || !g_context) {
+        return env->NewStringUTF("");
+    }
+    const auto * vocab = llama_model_get_vocab(g_model);
+    const bool add_bos = vocab && llama_vocab_get_add_bos(vocab);
+    bool supports_thinking = false;
+    if (g_chat_templates) {
+        try {
+            supports_thinking = common_chat_templates_support_enable_thinking(g_chat_templates.get());
+        } catch (...) {
+            supports_thinking = false;
+        }
+    }
+#if LOOM_KLEIDIAI_ENABLED
+    const char * sys_info = llama_print_system_info();
+    const bool kleidiai_active = (sys_info != nullptr && std::strstr(sys_info, "KLEIDIAI") != nullptr);
+#else
+    const bool kleidiai_active = false;
+#endif
+    std::ostringstream os;
+    os << "arch=" << g_arch_name << "\n"
+       << "name=" << g_model_meta_name << "\n"
+       << "isRecurrent=" << (g_is_recurrent ? 1 : 0) << "\n"
+       << "isHybrid=" << (g_is_hybrid ? 1 : 0) << "\n"
+       << "canShift=" << (g_memory_can_shift ? 1 : 0) << "\n"
+       << "hasExplicitTemplate=" << (g_has_explicit_template ? 1 : 0) << "\n"
+       << "supportsThinking=" << (supports_thinking ? 1 : 0) << "\n"
+       << "addBos=" << (add_bos ? 1 : 0) << "\n"
+       << "vulkanActive=" << (g_vulkan_active ? 1 : 0) << "\n"
+       << "kleidiaiActive=" << (kleidiai_active ? 1 : 0) << "\n"
+       << "flaFallback=" << (g_fla_fallback_used ? 1 : 0) << "\n"
+       << "vulkanFallback=" << (g_vulkan_fallback_used ? 1 : 0) << "\n"
+       << "fallbackReason=" << sanitize_single_line(g_load_fallback_reason) << "\n"
+       << "nCtx=" << g_n_ctx << "\n"
+       << "curPos=" << g_cur_pos << "\n";
+    return env->NewStringUTF(os.str().c_str());
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeSetThreadSchedule(
+    JNIEnv *,
+    jobject,
+    jint decode_threads,
+    jint prefill_threads
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const int d_thr = std::max(1, std::min(12, static_cast<int>(decode_threads)));
+    const int p_thr = std::max(d_thr, std::min(12, static_cast<int>(prefill_threads)));
+    g_n_threads = d_thr;
+    g_n_threads_prefill = p_thr;
+    if (g_context) {
+        llama_set_n_threads(g_context, d_thr, p_thr);
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_com_example_llm_LoomKleidiaiBridge_nativeSetCustomStops(
+    JNIEnv * env,
+    jobject,
+    jobjectArray j_stops
+) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_custom_stops.clear();
+    if (!j_stops) return;
+    const jsize count = env->GetArrayLength(j_stops);
+    for (jsize i = 0; i < count; ++i) {
+        auto j_stop = static_cast<jstring>(env->GetObjectArrayElement(j_stops, i));
+        if (!j_stop) continue;
+        const char * s_cstr = env->GetStringUTFChars(j_stop, nullptr);
+        if (s_cstr && s_cstr[0] != '\0') {
+            g_custom_stops.emplace_back(s_cstr);
+        }
+        if (s_cstr) env->ReleaseStringUTFChars(j_stop, s_cstr);
+        env->DeleteLocalRef(j_stop);
+    }
+}
+
 JNIEXPORT jint JNICALL
 Java_com_example_llm_LoomKleidiaiBridge_nativeGetCurrentKvPos(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -716,7 +931,17 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeRewindKvToPrefix(JNIEnv *, jobject
     if (!g_context || prefix_pos < 0 || prefix_pos > g_cur_pos) {
         return JNI_FALSE;
     }
-    llama_memory_seq_rm(llama_get_memory(g_context), 0, prefix_pos, -1);
+    if (prefix_pos == g_cur_pos) {
+        return JNI_TRUE;
+    }
+    if (!g_memory_can_shift || g_is_recurrent || g_is_hybrid) {
+        // Recurrent/hybrid states cannot safely rewind past the last micro-batch snapshot window.
+        if (!llama_memory_seq_rm(llama_get_memory(g_context), 0, prefix_pos, -1)) {
+            return JNI_FALSE;
+        }
+    } else {
+        llama_memory_seq_rm(llama_get_memory(g_context), 0, prefix_pos, -1);
+    }
     g_cur_pos = static_cast<llama_pos>(prefix_pos);
     if (g_draft_context && prefix_pos <= g_draft_cur_pos) {
         llama_memory_seq_rm(llama_get_memory(g_draft_context), 0, prefix_pos, -1);
@@ -925,8 +1150,9 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
         if (prompt_cstr) env->ReleaseStringUTFChars(j_prompt, prompt_cstr);
 
         g_cancel_requested.store(false, std::memory_order_release);
-        const int safe_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
-        llama_set_n_threads(g_context, safe_threads, safe_threads);
+        const int safe_decode_threads = std::max(1, std::min(12, static_cast<int>(n_threads)));
+        const int safe_prefill_threads = std::max(safe_decode_threads, std::min(12, g_n_threads_prefill));
+        llama_set_n_threads(g_context, safe_decode_threads, safe_prefill_threads);
 
         if (reset_kv == JNI_TRUE) {
             llama_memory_clear(llama_get_memory(g_context), false);
@@ -938,10 +1164,12 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
         }
 
         const auto * vocab = llama_model_get_vocab(g_model);
-        bool add_bos = (reset_kv == JNI_TRUE);
-        if (add_bos && vocab) {
+        bool add_bos = false;
+        if (reset_kv == JNI_TRUE && vocab && llama_vocab_get_add_bos(vocab)) {
             const llama_token bos_tok = llama_vocab_bos(vocab);
-            if (bos_tok != LLAMA_TOKEN_NULL) {
+            const llama_token eos_tok = llama_vocab_eos(vocab);
+            if (bos_tok != LLAMA_TOKEN_NULL && bos_tok != eos_tok && !llama_vocab_is_eog(vocab, bos_tok)) {
+                add_bos = true;
                 const std::string bos_str = common_token_to_piece(g_context, bos_tok, /*special=*/true);
                 if (!bos_str.empty() && prompt.rfind(bos_str, 0) == 0) {
                     add_bos = false;
@@ -971,12 +1199,17 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
             if (on_complete) env->CallVoidMethod(j_callback, on_complete);
             return;
         }
+        if (decode_rc == -3) {
+            emit_error("LOOM_CONTEXT_LIMIT_NON_SHIFTABLE: Recurrent/hybrid context capacity reached.");
+            return;
+        }
         if (decode_rc != 0) {
             emit_error("Failed during prompt evaluation (llama_process).");
             return;
         }
 
-        bool draft_active = (g_draft_model != nullptr && g_draft_context != nullptr &&
+        bool draft_active = (!g_is_recurrent && !g_is_hybrid && g_memory_can_shift &&
+                             g_draft_model != nullptr && g_draft_context != nullptr &&
                              g_cur_pos == g_draft_cur_pos + static_cast<llama_pos>(tokens.size()) &&
                              g_draft_cur_pos + static_cast<llama_pos>(tokens.size()) + 16 < g_draft_n_ctx);
         if (draft_active) {
@@ -1178,7 +1411,11 @@ Java_com_example_llm_LoomKleidiaiBridge_nativeGenerateStream(
                 }
             } else {
                 if (g_cur_pos >= g_n_ctx - OVERFLOW_HEADROOM) {
-                    shift_context_sliding();
+                    if (g_memory_can_shift && !g_is_recurrent && !g_is_hybrid) {
+                        shift_context_sliding();
+                    } else if (g_is_hybrid) {
+                        break;
+                    }
                 }
                 g_batch.clear();
                 g_batch.add(id_last, g_cur_pos, 0, true);

@@ -75,6 +75,7 @@ fun BenchmarkSheet(
     var contextLength by remember { mutableIntStateOf(tuning.chatContextLength.coerceIn(1024, 8192)) }
     var halfKvCache by remember { mutableStateOf(tuning.halfKvCache) }
     var cpuThreads by remember { mutableIntStateOf(tuning.cpuThreads.coerceIn(1, 8)) }
+    var prefillThreads by remember { mutableIntStateOf(tuning.prefillThreads.coerceIn(cpuThreads, 8)) }
     var useFp16Activations by remember { mutableStateOf(tuning.useFp16Activations) }
     var batchSize by remember { mutableIntStateOf(tuning.batchSize) }
     var ubatchSize by remember { mutableIntStateOf(tuning.ubatchSize.coerceAtMost(tuning.batchSize)) }
@@ -387,14 +388,31 @@ fun BenchmarkSheet(
 
                 if (selectedEngine == InferenceEngineType.LLAMA_CPP) {
                     Column {
-                        LoomText("CPU Threads: $cpuThreads", style = LoomTheme.typography.labelLarge)
+                        LoomText("Decode Threads: $cpuThreads · Prefill Threads: $prefillThreads", style = LoomTheme.typography.labelLarge)
                         LoomSlider(
                             value = cpuThreads.toFloat(),
                             enabled = !progress.isRunning,
-                            onValueChange = { cpuThreads = it.roundToInt().coerceIn(1, 8) },
+                            onValueChange = {
+                                val dec = it.roundToInt().coerceIn(1, 8)
+                                cpuThreads = dec
+                                if (prefillThreads < dec) prefillThreads = dec
+                            },
                             valueRange = 1f..8f,
                             steps = 6,
                         )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
+                            listOf(2, 4, 6, 8).forEach { pThreads ->
+                                LoomFilterChip(
+                                    selected = prefillThreads == pThreads,
+                                    enabled = !progress.isRunning && pThreads >= cpuThreads,
+                                    onClick = { prefillThreads = pThreads },
+                                    label = { LoomText("Prefill ${pThreads}T", style = LoomTheme.typography.labelMedium) },
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -457,6 +475,7 @@ fun BenchmarkSheet(
                                     contextLength = contextLength,
                                     halfKvCache = halfKvCache,
                                     cpuThreads = cpuThreads,
+                                    prefillThreads = prefillThreads,
                                     useFp16Activations = useFp16Activations,
                                     batchSize = batchSize,
                                     ubatchSize = ubatchSize,

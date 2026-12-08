@@ -86,12 +86,33 @@ object ThoughtParser {
         val parsed = parse(rawContent)
         return parsed.visibleContent
     }
+
+    /**
+     * If a reasoning model (such as RWKV-7 World G1 or Qwen3) exhausts its token budget inside
+     * <think>...</think> without closing the tag, salvage the final concise line so users receive
+     * a visible answer plus a clear notice rather than an empty vanish.
+     */
+    fun recoverVisibleFromExhaustedThinking(rawContent: String): String? {
+        if (rawContent.isBlank()) return null
+        val parsed = parse(rawContent)
+        if (parsed.visibleContent.isNotBlank()) return parsed.visibleContent
+        val inner = parsed.thoughtProcess?.trim().orEmpty()
+        if (inner.isEmpty()) return null
+        val candidate = inner
+            .lines()
+            .map { it.trim() }
+            .lastOrNull { it.length >= 6 }
+            ?: inner.takeLast(240)
+        return candidate.take(280).trim().takeIf { it.isNotEmpty() }
+    }
 }
 
 object NonThinkingPromptEnforcer {
 
     private val THINKING_MODEL_KEYWORDS = listOf(
         "qwen3",
+        "qwen3next",
+        "qwen3.5",
         "qwq",
         "r1",
         "think",
@@ -102,6 +123,13 @@ object NonThinkingPromptEnforcer {
         "gpt-oss",
         "deepseek",
         "qad",
+        "rwkv",
+        "-g1",
+        "_g1",
+        "mamba",
+        "jamba",
+        "deltanet",
+        "bamba",
     )
 
     fun looksLikeThinkingModel(modelName: String): Boolean {
@@ -120,6 +148,7 @@ object NonThinkingPromptEnforcer {
         modelDisplayName: String,
         supportsThinkingTemplate: Boolean,
         enableThinking: Boolean,
+        isRwkvWorld: Boolean = false,
     ): String {
         if (enableThinking || prompt.isEmpty()) return prompt
 
@@ -139,6 +168,11 @@ object NonThinkingPromptEnforcer {
         val shouldInjectEmptyThought = supportsThinkingTemplate || looksLikeThinkingModel(modelDisplayName)
         if (!shouldInjectEmptyThought) {
             return prompt
+        }
+
+        if (isRwkvWorld && trimmedEnd.endsWith("Assistant:", ignoreCase = true)) {
+            // RWKV World G1 official non-thinking assistant anchor uses `Assistant: <think>\n</think>`
+            return "$trimmedEnd <think>\n</think>\n"
         }
 
         val normalized = if (prompt.endsWith("\n")) prompt else "$prompt\n"

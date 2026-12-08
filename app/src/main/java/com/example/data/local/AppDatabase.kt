@@ -13,6 +13,7 @@ import com.example.data.model.InferenceEngineType
 import com.example.data.model.MessageRole
 import com.example.data.model.ModelFormat
 import com.example.data.model.ModelRole
+import com.example.data.model.PromptTemplatePreset
 
 class PocketLmConverters {
     @TypeConverter fun fromModelFormat(value: ModelFormat): String = value.name
@@ -30,6 +31,10 @@ class PocketLmConverters {
 
     @TypeConverter fun fromMessageRole(value: MessageRole): String = value.name
     @TypeConverter fun toMessageRole(value: String): MessageRole = MessageRole.valueOf(value)
+
+    @TypeConverter fun fromPromptTemplatePreset(value: PromptTemplatePreset): String = value.name
+    @TypeConverter fun toPromptTemplatePreset(value: String): PromptTemplatePreset =
+        runCatching { PromptTemplatePreset.valueOf(value) }.getOrDefault(PromptTemplatePreset.AUTO)
 }
 
 @Database(
@@ -39,7 +44,7 @@ class PocketLmConverters {
         ChatMessageEntity::class,
         LorebookEntryEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 @TypeConverters(PocketLmConverters::class)
@@ -136,6 +141,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `imported_models` ADD COLUMN `promptTemplateOverride` TEXT NOT NULL DEFAULT 'AUTO'"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -143,7 +156,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "pocketlm_db",
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

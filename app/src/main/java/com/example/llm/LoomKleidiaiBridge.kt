@@ -249,6 +249,32 @@ object LoomKleidiaiBridge {
         runCatching { nativeSetSpeculativeDraftTokens(draftTokens.coerceIn(2, 8)) }
     }
 
+    fun getLoadedArchitectureInfo(fallbackDisplayName: String = ""): com.example.data.model.LoadedArchitectureMetadata? {
+        if (!loaded) return null
+        val raw = runCatching { nativeGetLoadedArchitectureInfo() }.getOrNull() ?: return null
+        return com.example.data.model.LoadedArchitectureMetadata.parseKeyValueString(
+            raw = raw,
+            fallbackDisplayName = fallbackDisplayName,
+        )
+    }
+
+    fun setThreadSchedule(decodeThreads: Int, prefillThreads: Int) {
+        if (!loaded) return
+        runCatching {
+            nativeSetThreadSchedule(
+                decodeThreads = decodeThreads.coerceIn(1, 12),
+                prefillThreads = prefillThreads.coerceIn(1, 12),
+            )
+        }
+    }
+
+    fun setCustomStops(stops: List<String>) {
+        if (!loaded) return
+        runCatching {
+            nativeSetCustomStops(stops.filter { it.isNotEmpty() }.distinct().toTypedArray())
+        }
+    }
+
     fun isAvailable(): Boolean = ensureLoaded()
 
     fun hasKleidiaiKernels(): Boolean =
@@ -274,6 +300,12 @@ object LoomKleidiaiBridge {
     external fun nativeGetVulkanDeviceName(): String
 
     external fun nativeIsVulkanActive(): Boolean
+
+    external fun nativeGetLoadedArchitectureInfo(): String
+
+    external fun nativeSetThreadSchedule(decodeThreads: Int, prefillThreads: Int)
+
+    external fun nativeSetCustomStops(stops: Array<String>)
 
     external fun nativeGetSystemInfo(): String
 

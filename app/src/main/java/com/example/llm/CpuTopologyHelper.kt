@@ -7,6 +7,7 @@ data class CpuTopologyProfile(
     val bigCoreCount: Int,
     val maxBigFreqMhz: Int?,
     val hasHeterogeneousClusters: Boolean,
+    val prefillThreadCount: Int = bigCoreCount.coerceAtLeast(2),
 )
 
 object CpuTopologyHelper {
@@ -40,11 +41,19 @@ object CpuTopologyHelper {
             val minClusterKhz = maxFreqsKhz.min()
             val maxClusterKhz = maxFreqsKhz.max()
             val bigCores = maxFreqsKhz.count { it > minClusterKhz }.coerceIn(1, 8)
+            // Compute-bound prompt/WKV/SSM prefill benefits from extra efficiency cores,
+            // capped at 4 on 2+6 SoCs (e.g., MT6886) so LPDDR4X bandwidth doesn't saturate.
+            val prefillThreads = when {
+                bigCores <= 2 && safeTotal >= 6 -> 4
+                bigCores < safeTotal -> (bigCores + 2).coerceAtMost(safeTotal).coerceAtMost(6)
+                else -> bigCores
+            }
             return CpuTopologyProfile(
                 totalCores = safeTotal,
                 bigCoreCount = bigCores,
                 maxBigFreqMhz = maxClusterKhz / 1000,
                 hasHeterogeneousClusters = true,
+                prefillThreadCount = prefillThreads,
             )
         }
 
@@ -59,6 +68,7 @@ object CpuTopologyHelper {
             bigCoreCount = recommended,
             maxBigFreqMhz = distinctFreqs.firstOrNull()?.div(1000),
             hasHeterogeneousClusters = false,
+            prefillThreadCount = safeTotal.coerceIn(recommended, 6),
         )
     }
 }

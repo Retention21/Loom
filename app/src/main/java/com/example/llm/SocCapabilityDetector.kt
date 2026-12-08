@@ -28,6 +28,23 @@ data class SocCapabilityProfile(
     val supportsKleidiaiByDefault: Boolean
         get() = supportsArmFastMatmul && !isEmulator
 
+    val isDimensity7200Pro: Boolean
+        get() {
+            val s = socLabel.lowercase(Locale.ROOT)
+            return s.contains("6886") || s.contains("dimensity 7200") ||
+                (cpuProfile.hasHeterogeneousClusters && cpuProfile.totalCores == 8 && cpuProfile.bigCoreCount == 2 && supportsI8mm)
+        }
+
+    val recommendedVulkanLayers: Int
+        get() = when {
+            isDimensity7200Pro -> 16
+            cpuProfile.hasHeterogeneousClusters && cpuProfile.bigCoreCount <= 2 -> 16
+            else -> 24
+        }
+
+    val recommendedUbatchSize: Int
+        get() = 256
+
     fun activeOptimizationsSummary(
         kleidiaiEnabled: Boolean,
         adaptive120HzEnabled: Boolean = true,
@@ -42,13 +59,14 @@ data class SocCapabilityProfile(
         }.joinToString("+").ifEmpty { archAbi }
 
         val parts = buildList {
+            if (isDimensity7200Pro) add("MT6886 (2+6)")
             if (kleidiaiEnabled && supportsArmFastMatmul) {
                 add("KleidiAI ($isaList)")
             } else {
                 add("NEON ($isaList)")
             }
-            add("Vulkan + OpenCL GPU")
-            add("mmap")
+            add("${cpuProfile.bigCoreCount}T/${cpuProfile.prefillThreadCount}T")
+            add("Vulkan + OpenCL")
             if (adaptive120HzEnabled) add("60/120Hz")
         }
         return parts.joinToString(" · ")
@@ -64,9 +82,9 @@ data class SocCapabilityProfile(
         nativeVulkanCompiled: Boolean = false,
         vulkanDeviceName: String = "",
     ): String = buildString {
-        appendLine("SoC: $socLabel ($archAbi)")
+        appendLine("SoC: $socLabel ($archAbi)" + if (isDimensity7200Pro) " — Dimensity 7200 Pro Profile" else "")
         appendLine(
-            "CPU Topology: ${cpuProfile.bigCoreCount} performance cores / ${cpuProfile.totalCores} total" +
+            "CPU Topology: ${cpuProfile.bigCoreCount}T Decode (Big) / ${cpuProfile.prefillThreadCount}T Prefill / ${cpuProfile.totalCores} total" +
                 (cpuProfile.maxBigFreqMhz?.let { " @ up to $it MHz" } ?: "")
         )
         appendLine("ARM ISA Flags:")
@@ -94,11 +112,11 @@ data class SocCapabilityProfile(
             isEmulator ->
                 "Emulator detected (Vulkan GPU offload skipped; using CPU)"
             nativeVulkanCompiled && vulkanDeviceName.isNotBlank() ->
-                "ggml-vulkan READY ($vulkanDeviceName${androidVulkanVersion?.let { " · $it" } ?: ""})"
+                "ggml-vulkan READY ($vulkanDeviceName${androidVulkanVersion?.let { " · $it" } ?: ""}, rec ngl=$recommendedVulkanLayers)"
             nativeVulkanCompiled ->
                 "ggml-vulkan READY${androidVulkanVersion?.let { " ($it)" } ?: ""}"
             androidVulkanVersion != null ->
-                "Device supports $androidVulkanVersion (native .so uses KleidiAI CPU fallback until rebuilt with GLSLC)"
+                "Device supports $androidVulkanVersion (native .so uses KleidiAI CPU fallback)"
             else ->
                 "Not reported on this device"
         }
@@ -110,7 +128,7 @@ data class SocCapabilityProfile(
                 "OpenCL GPU + persistent shader disk cache"
             }
         )
-        append("• Storage & Display: Zero-copy mmap always ON; Adaptive 120Hz/60Hz ${if (adaptive120HzEnabled) "ON" else "OFF"}")
+        append("• Storage & Display: Zero-copy mmap ON; n_ubatch=$recommendedUbatchSize; Adaptive 120Hz/60Hz ${if (adaptive120HzEnabled) "ON" else "OFF"}")
     }
 }
 
@@ -150,8 +168,8 @@ object SocCapabilityDetector {
         TechnicalLogManager.info(
             category = TechnicalLogCategory.NATIVE,
             tag = "SoC",
-            message = "Detected ${profile.socLabel} (${profile.archAbi}), ${profile.cpuProfile.bigCoreCount}/${profile.cpuProfile.totalCores} big cores",
-            details = "DotProd=${profile.supportsDotProd}, I8MM=${profile.supportsI8mm}, SVE=${profile.supportsSve}, SME=${profile.supportsSme}, FP16=${profile.supportsFp16}, Emulator=${profile.isEmulator}",
+            message = "Detected ${profile.socLabel} (${profile.archAbi}), ${profile.cpuProfile.bigCoreCount}T dec / ${profile.cpuProfile.prefillThreadCount}T prefill / ${profile.cpuProfile.totalCores} cores",
+            details = "Dimensity7200Pro=${profile.isDimensity7200Pro}, DotProd=${profile.supportsDotProd}, I8MM=${profile.supportsI8mm}, SVE=${profile.supportsSve}, SME=${profile.supportsSme}, FP16=${profile.supportsFp16}, Emulator=${profile.isEmulator}",
         )
 
         return profile
